@@ -116,86 +116,63 @@ float2 _WindDir;
 void SpectrumInitalize(uint3 id : SV_DispatchThreadID)
 {
 	const int2 center = _Size.xx / 2;
-	const int2 coord = id.xy - center;
+	const int2 coord = int2(id.xy) - center;
+	const uint maxCoord = (uint)max(abs(coord.x), abs(coord.y));
+	uint width, height, depth;
+	_ResultInit.GetDimensions(width, height, depth);
 
-	if( coord.x == 0 && coord.y == 0 )
+	// Match the original frequency range and write every output texel once.
+	const bool valid = maxCoord != 0 && maxCoord < 8 && (maxCoord >= 4 || id.z >= depth - 1);
+	float4 initialSpectrum = 0.0;
+	[branch]
+	if (valid)
 	{
-		_ResultInit[id] = 0.0;
-		return;
+		const float worldSize = 0.5f * (1 << id.z);
+
+		// Find wave vector and number
+		const float2 k = PI2 * coord / worldSize;
+		const float kMag = length(k);
+
+		// Init seed. rngState was _RngState (file level variable), but GameCore platforms does not allow assigning to them.
+		// See issue #856 for more information: https://github.com/wave-harmonic/crest/issues/856
+		uint rngState = WangHash(id.z * _Size * _Size + id.y * _Size + id.x);
+
+		// Dispersion
+		float w; float dwdk;
+		DeepDispersion(kMag, w, dwdk);
+
+		// Spectrum - use power values from users spectrum, but borrow wind term from PM
+		const float wavelength = PI2 / kMag;
+		const float octaveIndex = log2( wavelength ) - SPECTRUM_SMALLEST_WL_POW_2;
+		const float2 spectrumUV = float2((octaveIndex + 0.5) / SPECTRUM_OCTAVE_COUNT, 0.5);
+		const float spectrum = _SpectrumControls.SampleLevel( linear_clamp_sampler, spectrumUV, 0.0 ) *
+			PiersonMoskowitzWindTerm( w );
+
+		float deltaSPos = spectrum;
+		float deltaSNeg = spectrum;
+
+		// Directional spreading
+		const float cosTheta = dot( k, _WindDir ) / kMag;
+		deltaSPos *= PosCosSquaredDirectionalSpreading( cosTheta );
+		deltaSNeg *= PosCosSquaredDirectionalSpreading( -cosTheta );
+		const float dK = PI2 / worldSize;
+		deltaSPos *= (dK * dK) * dwdk / kMag;
+		deltaSNeg *= (dK * dK) * dwdk / kMag;
+
+		// Amplitude
+		const float ampPos = RandGauss(rngState) * sqrt(abs(deltaSPos) * 2.0f);
+		const float ampNeg = RandGauss(rngState) * sqrt(abs(deltaSNeg) * 2.0f);
+
+		// Output
+		const float phasePos = RandFloat(rngState) * PI2;
+		const float phaseNeg = RandFloat(rngState) * PI2;
+
+		//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+		const float spiceyMultiplier = 1.5;
+		initialSpectrum = float4(ampPos * float2(cos(phasePos), -sin(phasePos)), ampNeg * float2(cos(phaseNeg), -sin(phaseNeg)))
+			* spiceyMultiplier;
 	}
-
-	uint depth;
-	{
-		uint width, height;
-		_ResultInit.GetDimensions( width, height, depth );
-	}
-
-	uint maxCoord = int( max( abs( coord.x ), abs( coord.y ) ) );
-
-	// Matches variable with same name in ShapeFFT.cs
-	uint WAVE_SAMPLE_FACTOR = 8;
-
-	// If not largest cascade which will get all wavelengths, then limit
-	// so we split range of frequencies with no overlaps.
-	// The check on maxCoord below looks pretty magic. It is optimised version of:
-	// uint samplesPerWave = _Size / WAVE_SAMPLE_FACTOR;
-	// Too low wavelength (maxCoord < _Size / (2 * samplesPerWave) ||
-	// Too high wavelength maxCoord >= _Size / samplesPerWave)
-	if ( id.z < (depth - 1) &&
-		// Too low wavelength
-		maxCoord < WAVE_SAMPLE_FACTOR / 2 ||
-		// Too high wavelength
-		maxCoord >= WAVE_SAMPLE_FACTOR
-		)
-	{
-		_ResultInit[id] = 0.0;
-		return;
-	}
-
-	const float worldSize = 0.5f * (1 << id.z);
-
-	// Find wave vector and number
-	const float2 k = PI2 * coord / worldSize;
-	const float kMag = length(k);
-
-	// Init seed. rngState was _RngState (file level variable), but GameCore platforms does not allow assigning to them.
-	// See issue #856 for more information: https://github.com/wave-harmonic/crest/issues/856
-	uint rngState = WangHash(id.z * _Size * _Size + id.y * _Size + id.x);
-
-	// Dispersion
-	float w; float dwdk;
-	DeepDispersion(kMag, w, dwdk);
-
-	// Spectrum - use power values from users spectrum, but borrow wind term from PM
-	const float wavelength = PI2 / kMag;
-	const float octaveIndex = log2( wavelength ) - SPECTRUM_SMALLEST_WL_POW_2;
-	const float2 spectrumUV = float2((octaveIndex + 0.5) / SPECTRUM_OCTAVE_COUNT, 0.5);
-	const float spectrum = _SpectrumControls.SampleLevel( linear_clamp_sampler, spectrumUV, 0.0 ) *
-		PiersonMoskowitzWindTerm( w );
-
-	float deltaSPos = spectrum;
-	float deltaSNeg = spectrum;
-
-	// Directional spreading
-	const float cosTheta = dot( k, _WindDir ) / kMag;
-	deltaSPos *= PosCosSquaredDirectionalSpreading( cosTheta );
-	deltaSNeg *= PosCosSquaredDirectionalSpreading( -cosTheta );
-	const float dK = PI2 / worldSize;
-	deltaSPos *= (dK * dK) * dwdk / kMag;
-	deltaSNeg *= (dK * dK) * dwdk / kMag;
-
-	// Amplitude
-	const float ampPos = RandGauss(rngState) * sqrt(abs(deltaSPos) * 2.0f);
-	const float ampNeg = RandGauss(rngState) * sqrt(abs(deltaSNeg) * 2.0f);
-
-	// Output
-	const float phasePos = RandFloat(rngState) * PI2;
-	const float phaseNeg = RandFloat(rngState) * PI2;
-
-	//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-	const float spiceyMultiplier = 1.5;
-	_ResultInit[id] = float4(ampPos * float2(cos(phasePos), -sin(phasePos)), ampNeg * float2(cos(phaseNeg), -sin(phaseNeg)))
-		* spiceyMultiplier;
+	_ResultInit[id] = initialSpectrum;
 }
 
 float _Time;

@@ -72,6 +72,13 @@ namespace Crest.URP.Diagnostics
             var features=Resources.FindObjectsOfTypeAll<CrestBackgroundFeature>();
             if (disableFeature) foreach (var feature in features) feature.SetActive(false);
             OceanRenderer.EnableGraphicsInBatchMode = true;
+            var baseline = Argument("-crestVisualBaseline", "");
+            if (baseline.Length > 0)
+            {
+                yield return GuardOriginalScene(VisualBaseline(baseline), SaveVisualBaselineFailure);
+                yield break;
+            }
+
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-crestLocalProbes") >= 0)
             {
                 yield return GuardOriginalScene(LocalProbesPlayer(), error => SaveLocalProbes(error.ToString()));

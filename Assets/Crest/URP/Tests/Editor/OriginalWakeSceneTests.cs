@@ -1,9 +1,12 @@
 // Crest 4 URP port. MIT; see LICENSE.Crest.
+using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Crest;
 using Crest.Examples;
+using UnityEditor;
 using NUnit.Framework;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -14,6 +17,311 @@ using Object=UnityEngine.Object;
 public class OriginalWakeSceneTests
 {
     int _capture; float _scale; RenderTexture _target;
+
+    struct WakeFootprint
+    {
+        public float Peak, Length, Width;
+        public int ActiveSamples, ActiveStations;
+        public bool WidthCapped;
+    }
+
+    [UnityTest, Timeout(180000)]
+    public IEnumerator BoatWakeBaselineFollowsTurnAndMeasuresDecay()
+        => MeasureBoatWake(1f, 1f, "baseline");
+
+    [UnityTest, Timeout(180000)]
+    public IEnumerator BoatWakeReducedWeightsFollowTurnAndMeasureDecay()
+        => MeasureBoatWake(.75f, .60f, "reduced");
+
+    [UnityTest, Timeout(180000)]
+    public IEnumerator BoatWakeLocalSternFoamMaintainsTurnAndStopsEmission()
+        => MeasureBoatWake(.75f, .60f, "stern-foam", sternFoam: true);
+
+    IEnumerator MeasureBoatWake(float bowWeight, float sternWeight, string variant, bool sternFoam = false)
+    {
+        _capture = Time.captureFramerate;
+        _scale = Time.timeScale;
+        OceanRenderer.EnableGraphicsInBatchMode = true;
+        EditorSceneManager.OpenScene("Assets/CrestPortDemos/Ocean_LargeWaves.unity");
+        yield return new EnterPlayMode();
+        Time.captureFramerate = 60;
+        Time.timeScale = 1;
+        var ocean = OceanRenderer.Instance;
+        var boat = Object.FindObjectsByType<BoatProbes>().Single();
+        var camera = Camera.main;
+        camera.GetComponent<Crest.URP.LargeWaveCameraRoute>().enabled = false;
+        camera.transform.SetPositionAndRotation(new Vector3(2, 40, 2), Quaternion.Euler(90, 0, 0));
+        camera.orthographic = true;
+        camera.orthographicSize = 25;
+        camera.aspect = 16f / 9f;
+        camera.allowMSAA = false;
+        camera.GetUniversalAdditionalCameraData().renderPostProcessing = false;
+        ocean.ViewCamera = camera;
+        ocean.Viewpoint = camera.transform;
+        foreach (var wave in Object.FindObjectsByType<ShapeWaves>()) wave.enabled = false;
+        var oceanSettings = new SerializedObject(ocean);
+        oceanSettings.FindProperty("_minScale").floatValue = 16f;
+        oceanSettings.FindProperty("_maxScale").floatValue = 16f;
+        oceanSettings.ApplyModifiedPropertiesWithoutUndo();
+        var clock = ocean.gameObject.AddComponent<TimeProviderCustom>();
+        clock._overrideTime = clock._overrideDeltaTime = true;
+        clock._deltaTime = 1f / 60f;
+        ocean.PushTimeProvider(clock);
+        var foamSettings = Object.Instantiate(ocean._lodDataFoam.Settings);
+        foamSettings._prewarm = false;
+        foamSettings._shorelineFoamStrength = 0;
+        ocean._simSettingsFoam = foamSettings;
+
+        var inputs = boat.GetComponentsInChildren<SphereWaterInteraction>();
+        Assert.That(inputs.Length, Is.EqualTo(2));
+        var foamInput = boat.GetComponent<Crest.URP.BoatSternFoam>();
+        Assert.That(foamInput, Is.Not.Null, "The large-waves boat must have its authored foam emitter.");
+        foamInput.enabled = false;
+        foreach (var input in inputs)
+        {
+            input.enabled = false;
+            if (!sternFoam)
+                input._weight = input.transform.localPosition.z > 0 ? 5f * bowWeight : 3f * sternWeight;
+        }
+        boat._playerControlled = false;
+        boat._engineBias = boat._turnBias = 0;
+        var body = boat.GetComponent<Rigidbody>();
+        var start = new Vector3(-9, 1, -20);
+        body.position = start;
+        body.rotation = Quaternion.identity;
+        var fence = new GameObject("Wake query pacing").AddComponent<BoatProbesQueryFence>();
+        try
+        {
+            for (int frame = 0; frame < 180; frame++)
+            {
+                clock._time = frame / 60f;
+                yield return null;
+            }
+            float hullY = body.position.y;
+            Assert.That(float.IsFinite(hullY) && Mathf.Abs(hullY) < 2, Is.True);
+            // Prescribe identical hull speed and heading while retaining the settled waterline.
+            boat.enabled = false;
+            body.interpolation = RigidbodyInterpolation.None;
+            body.isKinematic = true;
+            boat.transform.SetPositionAndRotation(new Vector3(start.x,hullY,start.z), Quaternion.identity);
+            var path = new List<(Vector2 position, Vector2 tangent, float distance)>
+                { (new Vector2(start.x,start.z), Vector2.up, 0f) };
+            var texture = ocean._lodDataDynWaves.DataTexture;
+            var foam = ocean._lodDataFoam.DataTexture;
+            string prefix = $"Evidence/P14-BoatWake-{variant}-{SystemInfo.graphicsDeviceType}";
+            File.WriteAllText(prefix + ".csv", "time_s,stage,x_m,z_m,speed_mps,heading_deg,wake_peak_m,wake_length_m,wake_width_m,wake_active_samples,wake_active_stations,wake_width_capped,foam_peak,foam_length_m,foam_width_m,foam_active_samples,foam_active_stations,foam_width_capped\n");
+            File.WriteAllText(prefix + ".txt", FormattableString.Invariant(
+                $"HullY={hullY:R}; FoamFade={foamSettings._foamFadeRate:R}; WaveFoamStrength={foamSettings._waveFoamStrength:R}; WaveFoamCoverage={foamSettings._waveFoamCoverage:R}\n"));
+            var profiles = new System.Text.StringBuilder("time_s,bow_peak_m,stern_sections,stern_foam_sections,longest_stern_foam_gap_m,local_foam_active,local_strength\n");
+            foreach (var input in inputs)
+                File.AppendAllText(prefix + ".txt", FormattableString.Invariant($"{input.name}; radius={input._radius:R}; weight={input._weight:R}; local={input.transform.localPosition}\n"));
+
+            float travelled = 0;
+            var empty = Measure(0, 0, 0, "idle");
+            Assert.That(empty.wake.ActiveSamples, Is.Zero);
+            Assert.That(empty.foam.ActiveSamples, Is.Zero);
+            foamInput.enabled = sternFoam;
+            foreach (var input in inputs) input.enabled = true;
+            var position = path[0].position;
+            float heading = 0;
+            WakeFootprint atStop = default, foamAtStop = default, straight = default, turn = default;
+            float halfWake = float.NaN, halfPeak = float.NaN, halfFoam = float.NaN;
+            int emittedFrames = 0, stoppedEmissions = 0;
+            bool stopped = false;
+            // The Editor test enumerator can resume later than the game update that moved the hull.
+            fence.FrameCompleted = () =>
+            {
+                if (foamInput.CurrentStrength <= 0f) return;
+                emittedFrames++;
+                if (stopped) stoppedEmissions++;
+            };
+            for (int frame = 1; frame <= 1440; frame++)
+            {
+                float time = frame / 60f;
+                stopped = time >= 13f;
+                float speed = time < 2 ? time * 2 : time < 11 ? 4 : Mathf.Max(0, (13 - time) * 2);
+                heading = Mathf.Clamp01((time - 7) / 4) * 90;
+                float angle = heading * Mathf.Deg2Rad;
+                var forward = new Vector2(Mathf.Sin(angle), Mathf.Cos(angle));
+                position += forward * (speed / 60f);
+                travelled += speed / 60f;
+                if (travelled - path[path.Count-1].distance >= .5f)
+                    path.Add((position, forward, travelled));
+                boat.transform.SetPositionAndRotation(new Vector3(position.x,hullY,position.y), Quaternion.Euler(0,heading,0));
+                Physics.SyncTransforms();
+                clock._time = 3 + time;
+                yield return null;
+
+                if (frame % 30 != 0) continue;
+                string stage = time <= 2 ? "accelerate" : time <= 7 ? "straight" : time <= 11 ? "turn" : time < 13 ? "brake" : "stopped";
+                var data = Measure(time, speed, heading, stage);
+                if (frame == 420) straight = data.wake;
+                if (frame == 660)
+                {
+                    turn = data.wake;
+                    if (sternFoam) Assert.That(data.foam.ActiveSamples, Is.GreaterThan(336),
+                        "The local stern input should restore foam coverage through the turn.");
+                }
+                if (frame == 780) { atStop = data.wake; foamAtStop = data.foam; }
+                if (frame > 780 && float.IsNaN(halfWake) && data.wake.ActiveSamples * 2 <= atStop.ActiveSamples)
+                    halfWake = time - 13;
+                if (frame > 780 && float.IsNaN(halfPeak) && data.wake.Peak * 2 <= atStop.Peak)
+                    halfPeak = time - 13;
+                if (frame > 780 && foamAtStop.ActiveSamples > 0 && float.IsNaN(halfFoam) && data.foam.ActiveSamples * 2 <= foamAtStop.ActiveSamples)
+                    halfFoam = time - 13;
+                if (frame == 420 || frame == 660 || frame == 780 || frame == 1440)
+                    CaptureWake(camera, $"{prefix}-{frame:D4}");
+                if (frame == 660)
+                {
+                    var pose = camera.transform.position;
+                    var rotation = camera.transform.rotation;
+                    var sun = RenderSettings.sun;
+                    var sunRotation = sun.transform.rotation;
+                    try
+                    {
+                        var centre = boat.transform.position - new Vector3(4, 0, 7);
+                        camera.transform.SetPositionAndRotation(centre + new Vector3(8, 23, -12),
+                            Quaternion.LookRotation(new Vector3(-8, -23, 12)));
+                        sun.transform.rotation = Quaternion.Euler(55, 145, 0);
+                        CaptureWake(camera, $"{prefix}-turn-oblique");
+                    }
+                    finally
+                    {
+                        sun.transform.rotation = sunRotation;
+                        camera.transform.SetPositionAndRotation(pose, rotation);
+                    }
+                }
+            }
+            File.AppendAllText(prefix+".txt", FormattableString.Invariant(
+                $"Distance={travelled:R}; FinalHeading={heading:R}; WakeAreaHalfSeconds={halfWake:R}; WakePeakHalfSeconds={halfPeak:R}; FoamAreaHalfSeconds={halfFoam:R}; StopWakeSamples={atStop.ActiveSamples}; StopFoamSamples={foamAtStop.ActiveSamples}; EmittedFrames={emittedFrames}; StoppedEmissions={stoppedEmissions}\n"));
+            File.WriteAllText(prefix+"-profiles.csv", profiles.ToString());
+            Assert.That(travelled, Is.EqualTo(44).Within(.05f));
+            Assert.That(straight.ActiveStations, Is.GreaterThan(4));
+            Assert.That(turn.ActiveStations, Is.GreaterThan(4));
+            Assert.That(atStop.ActiveSamples, Is.GreaterThan(10));
+            if (sternFoam)
+            {
+                Assert.That(emittedFrames, Is.InRange(775, 779));
+                Assert.That(stoppedEmissions, Is.Zero);
+            }
+
+            (WakeFootprint wake, WakeFootprint foam) Measure(float time, float speed, float yaw, string stage)
+            {
+                var lod = ocean._lodTransform._renderData[0].Current;
+                var bounds = new Vector2(lod._posSnapped.x,lod._posSnapped.z) - Vector2.one * (.5f*texture.width*lod._texelWidth);
+                var waveRequest = AsyncGPUReadback.Request(texture, 0, 0, texture.width, 0, texture.height, 0, 1, TextureFormat.RGFloat);
+                var foamRequest = AsyncGPUReadback.Request(foam, 0, 0, foam.width, 0, foam.height, 0, 1, TextureFormat.RFloat);
+                waveRequest.WaitForCompletion();
+                foamRequest.WaitForCompletion();
+                Assert.That(waveRequest.hasError || foamRequest.hasError, Is.False);
+                var height = waveRequest.GetData<Vector2>();
+                var amount = foamRequest.GetData<float>();
+                WakeFootprint waves = default, bubbles = default;
+                int sternSections = 0, sternFoamSections = 0;
+                float gapStart = float.NaN, largestGap = 0;
+                for (int i = 0; i < path.Count; i++)
+                {
+                    var station = path[i];
+                    float behind = travelled - station.distance;
+                    if (time != 0 && behind < 2.5f) continue;
+                    var right = new Vector2(station.tangent.y,-station.tangent.x);
+                    int waveLeft = 37, waveRight = -37, foamLeft = 37, foamRight = -37;
+                    bool foamInCorridor = false;
+                    for (int cross = -36; cross <= 36; cross++)
+                    {
+                        var uv = (station.position + right * (.5f*cross) - bounds) / lod._texelWidth;
+                        int px = Mathf.FloorToInt(uv.x), py = Mathf.FloorToInt(uv.y);
+                        Assert.That(px >= 0 && py >= 0 && px < texture.width && py < texture.height, Is.True);
+                        int index = py * texture.width + px;
+                        float wave = Mathf.Abs(height[index].x), foamValue = amount[index];
+                        Assert.That(float.IsFinite(wave) && float.IsFinite(foamValue), Is.True);
+                        waves.Peak = Mathf.Max(waves.Peak,wave);
+                        bubbles.Peak = Mathf.Max(bubbles.Peak,foamValue);
+                        if (wave > .01f) { waves.ActiveSamples++; waveLeft = Mathf.Min(waveLeft,cross); waveRight = cross; }
+                        if (foamValue > .02f)
+                        {
+                            bubbles.ActiveSamples++;
+                            foamLeft = Mathf.Min(foamLeft,cross);
+                            foamRight = cross;
+                            foamInCorridor |= Mathf.Abs(cross) <= 4;
+                        }
+                    }
+                    if (behind >= 7 && behind <= 17)
+                    {
+                        sternSections++;
+                        if (foamInCorridor)
+                        {
+                            sternFoamSections++;
+                            gapStart = float.NaN;
+                        }
+                        else
+                        {
+                            if (float.IsNaN(gapStart)) gapStart = station.distance;
+                            largestGap = Mathf.Max(largestGap, station.distance - gapStart + .5f);
+                        }
+                    }
+                    Update(ref waves, waveLeft, waveRight, behind);
+                    Update(ref bubbles, foamLeft, foamRight, behind);
+                }
+                var point = boat.transform.position;
+                float angle = yaw * Mathf.Deg2Rad;
+                var forward = new Vector2(Mathf.Sin(angle), Mathf.Cos(angle));
+                var lateral = new Vector2(forward.y, -forward.x);
+                var bow = new Vector2(point.x, point.z) + forward * 7.5f;
+                float bowPeak = 0;
+                for (int cross = -6; cross <= 6; cross++)
+                {
+                    var uv = (bow + lateral * (.5f*cross) - bounds) / lod._texelWidth;
+                    int x = Mathf.FloorToInt(uv.x), y = Mathf.FloorToInt(uv.y);
+                    Assert.That(x >= 0 && y >= 0 && x < texture.width && y < texture.height, Is.True);
+                    bowPeak = Mathf.Max(bowPeak, Mathf.Abs(height[y * texture.width + x].x));
+                }
+                bool emission = foamInput.CurrentStrength > 0f;
+                profiles.AppendLine(FormattableString.Invariant(
+                    $"{time:R},{bowPeak:R},{sternSections},{sternFoamSections},{largestGap:R},{emission},{foamInput.CurrentStrength:R}"));
+                File.AppendAllText(prefix+".csv", FormattableString.Invariant(
+                    $"{time:R},{stage},{point.x:R},{point.z:R},{speed:R},{yaw:R},{waves.Peak:R},{waves.Length:R},{waves.Width:R},{waves.ActiveSamples},{waves.ActiveStations},{waves.WidthCapped},{bubbles.Peak:R},{bubbles.Length:R},{bubbles.Width:R},{bubbles.ActiveSamples},{bubbles.ActiveStations},{bubbles.WidthCapped}\n"));
+                return (waves,bubbles);
+            }
+        }
+        finally
+        {
+            fence.FrameCompleted = null;
+            ocean.PopTimeProvider(clock);
+            Object.Destroy(foamSettings);
+        }
+        yield return new ExitPlayMode();
+
+        static void Update(ref WakeFootprint field, int left, int right, float behind)
+        {
+            if (right < left) return;
+            field.ActiveStations++;
+            field.WidthCapped |= left == -36 || right == 36;
+            field.Length = Mathf.Max(field.Length, behind);
+            field.Width = Mathf.Max(field.Width, (right - left + 1) * .5f);
+        }
+    }
+
+
+    void CaptureWake(Camera camera, string prefix)
+    {
+        if (_target == null) _target = new RenderTexture(640,360,24,RenderTextureFormat.ARGB32);
+        var previous = RenderTexture.active;
+        var pixels = new Texture2D(_target.width,_target.height,TextureFormat.RGB24,false);
+        try
+        {
+            RenderPipeline.SubmitRenderRequest(camera,new UniversalRenderPipeline.SingleCameraRequest { destination = _target });
+            RenderTexture.active = _target;
+            pixels.ReadPixels(new Rect(0,0,_target.width,_target.height),0,0);
+            pixels.Apply();
+            File.WriteAllBytes(prefix+".png",pixels.EncodeToPNG());
+        }
+        finally
+        {
+            RenderTexture.active = previous;
+            Object.Destroy(pixels);
+        }
+    }
     [UnityTest,Timeout(300000)]
     public IEnumerator OriginalWakeRigGeneratesNativeWavesWithSourceOffControl()
     {

@@ -32,13 +32,18 @@ float4 DebugRenderStencil(float3 sceneColour)
 	return float4(sceneColour * stencil, 1.0);
 }
 
-float MeniscusSampleOceanMask(const float mask, const int2 positionSS, const float2 offset, const float magnitude, const float scale)
+float MeniscusSampleOceanMask(const float mask, const int2 positionSS, const float2 offset, const float magnitude, const float scale, const bool clampToViewport)
 {
 	float2 uv = positionSS + offset * magnitude
 #if CREST_WATER_VOLUME
 	* scale
 #endif
 	;
+
+	if (clampToViewport)
+	{
+		uv = clamp(uv, 0.0, GetScaledScreenParams().xy - 1.0);
+	}
 
 	float newMask = LOAD_TEXTURE2D_X(_CrestOceanMaskTexture, uv).r;
 
@@ -54,7 +59,7 @@ float MeniscusSampleOceanMask(const float mask, const int2 positionSS, const flo
 	return newMask;
 }
 
-half ComputeMeniscusWeight(const int2 positionSS, float mask, const float2 horizonNormal, const float meniscusDepth)
+half ComputeMeniscusWeight(const int2 positionSS, float mask, const float2 horizonNormal, const float meniscusDepth, const float halfWidthPerPixelHeight)
 {
 	float weight = 1.0;
 #if CREST_MENISCUS
@@ -69,6 +74,11 @@ half ComputeMeniscusWeight(const int2 positionSS, float mask, const float2 horiz
 	// mask. Adding the mask value will flip the UV when mask is below surface.
 	float2 offset = (float2)-mask * horizonNormal;
 	float multiplier = 0.9;
+	const bool useProjectedWidth = halfWidthPerPixelHeight > 0.0;
+	if (useProjectedWidth)
+	{
+		offset *= halfWidthPerPixelHeight * GetScaledScreenParams().y / 3.0;
+	}
 
 #if CREST_WATER_VOLUME
 	// The meniscus at the boundary can be at a distance. We need to scale the offset as 1 pixel at a distance is much
@@ -85,11 +95,11 @@ half ComputeMeniscusWeight(const int2 positionSS, float mask, const float2 horiz
 	const float scale = 0.0;
 #endif
 
-	// Sample three pixels along the normal. If the sample is different than the current mask, apply meniscus.
+	// Sample three positions along the normal. If the sample is different than the current mask, apply meniscus.
 	// Offset must be added to positionSS as floats.
-	weight *= (MeniscusSampleOceanMask(mask, positionSS, offset, 1.0, scale) != mask) ? multiplier : 1.0;
-	weight *= (MeniscusSampleOceanMask(mask, positionSS, offset, 2.0, scale) != mask) ? multiplier : 1.0;
-	weight *= (MeniscusSampleOceanMask(mask, positionSS, offset, 3.0, scale) != mask) ? multiplier : 1.0;
+	weight *= (MeniscusSampleOceanMask(mask, positionSS, offset, 1.0, scale, useProjectedWidth) != mask) ? multiplier : 1.0;
+	weight *= (MeniscusSampleOceanMask(mask, positionSS, offset, 2.0, scale, useProjectedWidth) != mask) ? multiplier : 1.0;
+	weight *= (MeniscusSampleOceanMask(mask, positionSS, offset, 3.0, scale, useProjectedWidth) != mask) ? multiplier : 1.0;
 #endif // _FULL_SCREEN_EFFECT
 #endif // CREST_MENISCUS
 	return weight;

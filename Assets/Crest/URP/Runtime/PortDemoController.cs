@@ -38,15 +38,23 @@ namespace Crest.URP
         {
             var args = Environment.GetCommandLineArgs();
 #if DEVELOPMENT_BUILD
-            _checkWaveCrossing = Array.IndexOf(args, "-crestWaveCrossing") >= 0;
+            _stressWaveCrossing = Array.IndexOf(args, "-crestWaveCrossingStress") >= 0;
+            _checkWaveCrossing = _stressWaveCrossing || Array.IndexOf(args, "-crestWaveCrossing") >= 0;
+            bool checkBoatWake = Array.IndexOf(args, "-crestBoatWake") >= 0;
+#else
+            const bool checkBoatWake = false;
 #endif
-            _smoke = Array.IndexOf(args, "-crestSmoke") >= 0 || _checkWaveCrossing;
+            _smoke = Array.IndexOf(args, "-crestSmoke") >= 0 || _checkWaveCrossing || checkBoatWake;
             var index = Array.IndexOf(args, "-crestEvidence");
             _evidence = index >= 0 && index + 1 < args.Length ? args[index + 1] : Path.Combine(Application.persistentDataPath, "CrestEvidence");
             if (_smoke)
             {
                 OceanRenderer.EnableGraphicsInBatchMode = true;
                 Application.logMessageReceived += RecordError;
+#if DEVELOPMENT_BUILD
+                if (checkBoatWake && !_checkWaveCrossing) StartCoroutine(CheckBoatWake());
+                else
+#endif
                 if (!_checkWaveCrossing) StartCoroutine(Smoke());
             }
         }

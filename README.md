@@ -47,7 +47,7 @@ $editor = 'C:/Program Files/Unity/Hub/Editor/6000.6.5f1/Editor/Unity.exe'
 ./Tools/Verify-GuidAndCompute.ps1 -Upstream ../../work/crest-upstream
 ```
 
-Focused XML не заменяет полный набор. `Verify-Source.ps1` — отдельная строгая побайтовая проверка: Unity нормализовала три sprite meta, поэтому её результат отличается от проверки GUID/compute; это не скрывается.
+Focused XML не заменяет полный набор. `Verify-GuidAndCompute.ps1` проверяет исходные GUID и явно выводит адаптацию `FFTSpectrum.compute` для Intel DX12. `Verify-Source.ps1` сохраняет строгую побайтовую проверку, в которой адаптация и нормализация трёх sprite meta видны как изменения.
 
 `-ReflectionOptions` добавляет к семи сценам контролируемую проверку дистанции и pixel/vertex lighting отражения с отдельными PNG и `reflection-options.txt`. Скрипт проверяет свежесть этих файлов, совпадение кадра снимка с текущим LOD и отсутствие RenderData validation warnings. Сборка автоматически сохраняет необходимые lighting variants; контракт для другого build pipeline описан в MIGRATION.md.
 
@@ -57,6 +57,38 @@ Player предоставляет переключение сцен, ветер,
 ## Сцена больших волн
 
 Откройте Assets/CrestPortDemos/Ocean_LargeWaves.unity и нажмите Play. Камера автоматически проходит вдоль воды, погружается и поднимается для обзора, затем повторяет маршрут. В сцене есть восьмиметровый ориентир и лодка BoatProbes. Для отдельной Windows-сборки используйте метод Crest.URP.Editor.PortAutomation.BuildLargeWavesDiagnostic. Результат находится в Builds/P13-LargeWaves/CrestPort.exe. Замеры и кадры находятся в TEST_RESULTS.md.
+
+Для проверки 20 переходов через движущуюся ватерлинию соберите `Crest.URP.Editor.PortAutomation.BuildWaterlineStressDiagnostic`. Запустите `Builds/P14-WaterlineStress/CrestPort.exe` с аргументами `-batchmode -force-d3d11 -crestWaveCrossingStress -crestEvidence <папка>`. Для DX12 укажите `-force-d3d12`. Player применяет мениск 18 мм, записывает высоту камеры и активность эффекта по кадрам и сохраняет парные кадры первых двух пересечений.
+
+На демонстрационной лодке `BoatSternFoam` управляет подачей кормовой пены по горизонтальной скорости корпуса. Для воспроизведения контрольного маршрута соберите `Crest.URP.Editor.PortAutomation.BuildBoatWakeDiagnostic` и запустите Player с указанными ниже аргументами. Для DX12 замените `-force-d3d11` на `-force-d3d12`.
+
+```powershell
+./Builds/P14-BoatWakePlayer/CrestPort.exe -batchmode -force-d3d11 -crestBoatWake -crestEvidence ./captures/wake
+```
+
+Добавьте `-crestWakeVisual` для 19-секундной последовательности кадров разгона, поворота и затухания в наклонном ракурсе. Диагностика отключает фоновые волны, чтобы можно было рассмотреть след от лодки.
+
+В Game View нажмите **Enable dynamic weather**. Кнопки **Calm**, **Storm** и **Turned storm** задают цель перехода, в том числе посреди уже идущего перехода. **Return to fixed waves** возвращает исходный статический режим сцены. Отдельный Windows Player с этим меню собирается методом `Crest.URP.Editor.PortAutomation.BuildDynamicWeatherDiagnostic` в `Builds/P15-LiveWeather/CrestPort.exe`.
+
+Для записи сопоставимых кадров вызовите Editor с `-batchmode -quit -projectPath <этот проект> -executeMethod Crest.URP.Editor.ResourceShutdownProbeBuild.BuildVisualBaseline`. Затем запустите отдельный Player, указав существующий каталог для отчёта.
+
+```powershell
+./Builds/P14-VisualBaseline/VisualBaseline.exe -batchmode -force-d3d11 -crestResourceProbe -crestVisualBaseline ocean -crestProbeImages ./captures -crestProbeOutput ./captures/report.json
+```
+
+Для сопоставимого теста сглаживания добавьте `-crestBaselineTemporal none|taa|spatial|stp`, выбрав один режим и отдельную папку для каждого запуска. Камера проходит неподвижный участок, панораму и пересечение ватерлинии. Каждый кадр симуляции отрисовывается, каждый четвёртый сохраняется. В `report.json` записаны фактически активные режимы URP.
+
+В режимах `taa` и `stp` параметр `-crestBaselineMotion` добавляет `motion.csv` с девятью замерами нативной текстуры URP и сохраняет соседние кадры. Тест требует, чтобы панорамирование дало векторы движения в контрольной области воды.
+
+Замените `ocean` на `river` для вида берега и `-force-d3d11` на `-force-d3d12` для второго API. Стенд пишет PNG и `frames.csv` при фиксированных 60 шагах симуляции в секунду и 12 кадрах записи в секунду. Параметр `-crestBaselineSunElevation 8` задаёт низкое солнце при том же азимуте. Для замера обычного рендера уберите `-batchmode`, задайте `-screen-fullscreen 0 -screen-width 1280 -screen-height 720 -crestBaselineTiming -crestBaselineSeconds 60` и держите окно в фокусе. Этот режим записывает `timings.csv` без захвата изображений.
+
+В записи `ocean` параметры `-crestBaselineP13Reflections` и `-crestBaselineDefaultFoam` возвращают исходные отражения и исходный профиль пены соответственно. Сохраняйте каждую версию в отдельный каталог. Фаза волн привязана к кадрам, а фактические параметры материала и пены сохраняются в JSON.
+
+Для солнечной дорожки вдоль обзора добавьте `-crestBaselineSunElevation 8 -crestBaselineSunYaw 183`. Параметр `-crestBaselineNoRipples` отключает карту нормалей для парной записи.
+
+## Сцена устья
+
+Откройте `Assets/CrestPortDemos/River_Estuary.unity` и нажмите Play. Камера за 18 секунд проходит от русла к открытому участку залива. Сцена использует рельеф LakesAndRivers и отдельные настройки материала, пены и морских волн. `OriginalLakesRiversTests.PortEstuaryRouteAndNativeSections` записывает кадры и три поперечных среза, а `PortEstuaryOffshoreAttenuationProfile` сохраняет продольные парные замеры в `Builds/P14-EstuaryTuned`.
 
 ## Воспроизведение Editor UI стенда
 

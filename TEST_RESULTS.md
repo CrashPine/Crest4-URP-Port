@@ -1,6 +1,156 @@
 # Результаты проверок
 
-Актуальная сверка **2026-11-23**. Unity **6000.6.5f1** (`3ff58d469c8a`), URP **17.6.0**, Windows x64, Render Graph. Основной GPU — NVIDIA RTX 3050 Ti Laptop. Intel Iris Xe дополнительно проверен в P11.3-H. Очередь работ находится в PORT_PLAN.md.
+Актуальная сверка **2026-11-30**. Unity **6000.6.5f1** (`3ff58d469c8a`), URP **17.6.0**, Windows x64, Render Graph. Основной GPU — NVIDIA RTX 3050 Ti Laptop. Intel Iris Xe дополнительно проверен в P11.3-H, P14.2 и P14.4. Очередь работ находится в PORT_PLAN.md.
+
+## P14.4 Rectangular foam artefact and tapered wake
+
+The white rectangle was isolated by the earlier Player pair with and without shoreline foam. The open-ocean scene now authors zero shoreline foam. Before the boat starts, both updated Players read zero active foam cells with the wake sources off. At the same top-down turn pose a 74 × 172 pixel crop over the old rectangle had 8,050 bright luma samples in DX11 and 8,049 in DX12. Both updated frames had zero at the same threshold of 220.
+
+The local stern source now deposits a widening footprint into Crest's foam simulation, with a tapered turbulent core, weaker diverging sides and spatial variation. Emission remains proportional to speed. In the updated Player both APIs completed the turn and had zero emission for 1,921 frames after stopping. LOD0 foam occupancy halved in 2.5 s and peak dynamic-wave height halved in 12 s. The oblique recording covers acceleration, the curved wake and visible dissipation. It keeps the simulation viewpoint fixed and excludes background FFT waves and the height marker to expose the boat wake.
+
+Full Editor regression passed 160/160 on both APIs. The archive contains the before/after turn frames, the 19-second Player video, the rectangle crop check and earlier startup and build logs. [Video and reproducible checks](Evidence/P14-WakeShape-DX11-DX12.zip).
+
+## P14.5 Initial temporal reconstruction captures
+
+Eight RTX 3050 Ti Player captures completed on DX11/DX12. The camera reported 540 frames eligible for temporal reconstruction, but the demo renderer had no `PostProcessData`. Its native motion pass did not run even during the camera pan. The archived mode labels describe requested settings. Its luma differences are excluded from TAA and STP acceptance. [Initial videos, logs and metrics](Evidence/P14-TemporalBaseline-DX11-DX12.zip).
+
+## P14.5 Corrected temporal comparison and native water motion
+
+The demo renderer now references the standard URP `PostProcessData`. The visual diagnostic build also includes a temporary STP-configured pipeline in URP's Windows build inventory so the STP compute resources survive stripping. The earlier native readbacks with no renderer post-processing, the failed normal-camera diagnostic, and the STP failures caused by stripped compute resources are retained.
+
+The corrected build completed eight RTX Player runs on DX11/DX12, with no logged errors. Each run rendered 60 warm-up frames and 480 consecutive frames on the same fixed, pan, waterline and LOD route. TAA used 640 × 360, and STP used 428 × 241 internally with the same spatial control resolution. The diagnostic verified renderer post-processing and read the native signed motion texture before reconstruction.
+
+In the right-hand water crop, all three fixed-camera samples had zero native motion on each API, across 22,950 TAA and 10,350 STP texels per API. All texels in the same crop passed 0.05 native pixels on all three pan samples. Per-sample means were 0.70–4.72 native pixels for TAA and 0.47–3.16 for STP. A water-only inner crop measured consecutive-frame luma changes while the camera held still. Water appearance changes include both geometry and shading. The raw result establishes a missing water-motion signal in the tested region.
+
+At the 1/15 s saved-frame interval, the fixed-camera horizon luma difference averaged 3.08 without AA and 4.00–4.06 with TAA. In the right-hand crop it fell from 7.87 to 7.10. Relative to spatial upscaling at 0.67, STP reduced the horizon value from 3.12 to 2.49 and right-hand value from 7.96 to 4.75. These are spatially dependent changes in temporal variation. Persistent ghosting and the visual benefit of water-specific vectors remain to be measured. [Paired videos, GPU data, and logs](Evidence/P14-NativeWaterMotion-DX11-DX12.zip).
+
+Focused Editor coverage passed 13/13 on each API for planar reflections, camera settings and wave coverage across LOD transitions. The full 160-test result remains the earlier P14.4 regression.
+
+## P14.4 Authored boat wake and Windows Player decay
+
+The `Ocean_LargeWaves` boat has bow/stern sphere weights 3.75/1.8 and an authored `BoatSternFoam` component driving native `RegisterFoamInput`. It reads horizontal rigidbody velocity in ordinary use. The prescribed-motion fixture measures horizontal position deltas. In the final matched Editor run, the 90° turn ended with 384 active foam samples and 25.73 m of foam on the route, against 169 samples and 14.53 m with the emitter off. Width was 8.5 m in both, and wake peak was 0.432 m. The corrected test disables interpolation for its manually positioned hull.
+
+The isolated Development Player on Intel Iris Xe passed DX11 and DX12. At 4 m/s output strength reached 0.09. The emitter stayed off for all 1,921 stopped frames. LOD0 foam occupancy above 0.02 first halved 2.5 s after stopping. Peak absolute dynamic-wave displacement first halved at 12 s. Wave occupancy above 1 cm stayed over half for the full 32 s decay window. FFT waves and shoreline foam were disabled in this diagnostic route. Final matches use the Player's full LOD0 field and the Editor's path corridor for their respective measurements.
+
+The final Editor regression on RTX 3050 Ti passed 160/160 on each API. The archive retains the first DX11 regression (158/160), the interrupted DX12 log, the focused timing recheck and the first isolated Player startup failure. The covered fixes were control of interpolation, readiness of the FFT query, and reading serialized foam settings before the foam manager starts. [Source measurements, XML and Player frames](Evidence/P14-AuthoredBoatWake-DX11-DX12.zip).
+
+## P14.4 Boat wake trajectory baseline and reduced sphere weights
+
+Both variants passed their focused Editor test on DX11 and DX12. One `BoatProbes` hull from `Ocean_LargeWaves` settled at its ordinary waterline before the fixture prescribed a repeatable 44 m trajectory. It accelerated to 4 m/s, held speed, turned 90° over four seconds, braked and stayed still for 11 s. Background FFT waves and shoreline foam were disabled. Native dynamic waves and foam remained live. The candidate scales the original bow sphere's weight by 0.75 and stern sphere's by 0.60. The scene and prefab retain their authored values.
+
+LOD0 samples follow stations along the recorded centreline and transverse sections spaced 0.5 m apart. Thresholds were 0.01 m absolute dynamic displacement and 0.02 foam value. Length runs along the recorded trajectory, width is the largest sampled transverse span, and the CSV marks where a span touches the edge. An initial ±8 m strip saturated. The final passes broadened it to ±18 m. Numerical comparisons below are identical on both APIs.
+
+| Pose | Wake peak baseline / reduced | Wave span baseline / reduced | Foam span baseline / reduced |
+|---|---|---|---|
+| Straight at 7 s | 0.736 / 0.574 m | 24.0 × 16.5 / 24.0 × 16.5 m | 19.9 × 10.5 / 18.8 × 8.5 m |
+| End of turn at 11 s | 0.553 / 0.409 m | 40.0 × 22.0 / 40.0 × 21.5 m | 32.1 × 13.5 / 25.7 × 8.0 m |
+| Stop at 13 s | 0.494 / 0.344 m | 44.0 × 24.5 / 44.0 × 24.5 m | 33.4 × 13.0 / 27.6 × 8.5 m |
+
+The active foam sample count first halved 7.0 s after stopping in the baseline and 2.5 s with reduced weights. Neither the wave peak nor the number of active wave samples halved within 11 s. The wave field reached the transverse sampling boundary late in the stopped segment. The overhead frames show the hull and some foam, with limited contrast across the rest of the wake. A separate local foam source and a clearer visual control remain pending. [CSV, XML and selected frames](Evidence/P14-BoatWake-Baseline-DX11-DX12.zip).
+
+## P14.4 Speed-gated native stern foam
+
+The paired Editor tests passed 2/2 on each API on the same 44 m route. Both runs use the reduced bow and stern sphere weights. The candidate adds a feathered 3.2 × 4.4 m native `RegisterFoamInput` centred 8 m aft, with strength proportional to speed up to 0.09 at 4 m/s. The fixture drove it for 779 frames and recorded zero frames of local emission after stopping.
+
+At the end of the turn the foam measured 27.9 m in length with the input and 25.7 m in the control. Maximum transverse width remained 8 m. Samples above the foam threshold increased from 336 to 467. At nine sampled times from 7 to 11 s, the marked central corridor within ±2 m of the path and 7–17 m aft had foam in 169 of 169 transverse sections with the input, compared with 165 of 169 in the control. The bow cross-section peak at the end of the turn remained 0.150 m. Active foam samples fell by half after 2.5 s in each variant. The wave peak and area remained above half after the 11 s observation window.
+
+The paired oblique frames show the local brightening immediately aft. This is a prescribed-motion Editor fixture. Scene authoring and the Windows Player check remain pending. [Profiles, XML and paired frames](Evidence/P14-BoatWake-SternFoam-DX11-DX12.zip).
+
+## P14.3 Meniscus width and underwater visibility at fixed depths
+
+The `UnderwaterBoundaryTests.MeasuresProjectedMeniscusAndFixedDepthVisibility` fixture uses flat water, a stationary perspective camera, a fixed wave phase and a 0.30 m near clip plane. At render heights of 180 and 360 pixels and a vertical field of view of 45° and 60°, the original meniscus remains six pixels wide. Its projection onto the near plane ranges from 4.14 to 11.55 mm. A requested width of 18 mm measured 17.32–18.64 mm on both DX11 and DX12. Turning off the meniscus restored the complete frame byte for byte. The width measurement uses the median contiguous changed band across the centre half of the frame.
+
+Underwater fog retained 74.4%, 40.0% and 15.2% of the dry RGB contrast between two unlit reference objects at depths of 2, 6 and 12 m and matching distances from the camera. Both APIs matched. This measures visibility for the authored `Ocean_Underwater` material under controlled conditions. The moving-surface and closed-volume acceptance runs remain pending.
+
+The full batch suite passed 155/155 on DX11 and 154/155 on DX12. All four underwater boundary tests passed on both APIs. The DX12 failure was `FoamSimulationTests.WaveFoamGeneratesAndDecaysAtOriginalDiscreteRate`, which counted 34 simulation substeps when the test expected 30. A separate run of all five foam tests passed on DX12 with the same code. The full-suite failure remains in the evidence.
+
+The Windows Development Player for `Ocean_LargeWaves` rebuilt successfully with strict variant matching. DX11 and DX12 smoke runs completed with zero errors, live surface queries and matching capture and LOD frames. The opt-in width measurements above come from the Editor fixture. [Measurements, selected frames, XML and Player logs](Evidence/P14-UnderwaterOptics-DX11-DX12.zip).
+
+## P14.3 Twenty moving waterline crossings in Windows Player
+
+The Development Player followed the authored `Ocean_LargeWaves` route at 60 Hz with the 18 mm projected meniscus. Both APIs completed ten entries and ten exits. DX11 logged 11,869 frames and DX12 logged 11,870. In the stable bands below −2 m and above +3 m, renderer activity matched the expected state in all 9,486 DX11 and 9,780 DX12 frames. The intermediate heights were used to find a visible meniscus through paired renders.
+
+The meniscus darkened 66–10,240 pixels on DX11 and 135–10,247 on DX12, with no brightening past the comparison threshold. At the eleven above-water control poses per API, toggling the underwater effect changed zero pixels past that threshold. At the ten submerged control poses per API it changed at least 227,772 pixels. Every rendered control restored the frame exactly and had zero error-pink pixels.
+
+The initial DX11 run stopped after 12 crossings. On entry 13 the relative-height query skipped from +0.79 to −1.42 m between consecutive frames while the camera moved about 3 cm. The final run looks for the paired-render response throughout the active transition, and discards the candidate when the camera returns to its previous stable side. The closed-volume exterior, moving colour and refraction comparisons remain pending. [Build logs, initial failure, per-frame CSV and selected final frames](Evidence/P14-MovingWaterline-DX11-DX12.zip).
+
+## P14.3 Moving closed volume and fog confinement
+
+`MovingWaterVolumeContainsOpaqueAndTransparentFog` passed on DX11 and DX12 with identical counters. The Editor fixture sampled 20 perspective-camera poses in `Ocean_LargeWaves`, using native FFT phases from 1.00 to 6.89 s. Paired frames held each pose and wave phase constant. The volume stayed enabled when fog density was set to zero for the control. An independent toggle of the transparent material's fog multiplier isolated the transparent response. Caustics and the meniscus were disabled for this measurement.
+
+Per API, independently classified rays missed the volume expanded by 8% at 406,152 pixel samples across the run. Zero exterior samples changed by more than 0.01 summed linear RGB in either fog comparison. Within the contracted volume projection, 18,780–28,243 pixels per pose responded to opaque fog and 11,954–15,220 responded to transparent fog. The clear frame restored exactly at every pose. The sampled camera remained outside the volume. The combined moving-water colour, refraction and shadow control remains pending. [CSV, XML and paired frames](Evidence/P14-MovingVolumeFog-DX11-DX12.zip).
+
+## P14.3 Waterline colour, refraction and native shadows
+
+`MovingWaterlineRefractionAndShadowedColour` uses `Ocean_LargeWaves` at FFT phases 1 s and 5 s. The camera is 0.34 m above or below the sampled surface. Each landing holds position and wave phase while toggling refraction. Both an opaque post and a transparent panel are visible alongside a patterned URP Lit floor. Removing the native shadow caster changed 4,394–5,126 guarded floor samples per pose. Restoring the settings restored the entire frame exactly. The existing native caustics and original comparison tests also passed. The optical test class passed 3/3 on each API.
+
+The scene material's RGB fog density changed from 0.30/0.22/0.30 to 0.12/0.09/0.105 and refraction strength from 1 to 0.25. In the paired floor views, the maximum jump in any average lit-floor RGB channel fell from 18.56 to 13.33 display bytes. The underwater average red channel rose from 20.77–21.11 to 53.59–54.03. The new fixture checks a 16-byte bound for the mean lit-floor jump and a 40-byte floor for each mean lit-floor channel underwater. This is a controlled camera and light comparison.
+
+The tuned refraction changed 1,470–1,964 pixels in the above-water view and 15,742–26,185 in the steep underwater transmission view. The near-horizontal underwater floor view gave zero response at the six-byte RGB threshold. The first layouts recorded that result as a failed positive control. A steep view with a patterned target above the surface provides the positive transmission control while retaining the floor view for colour.
+
+The rebuilt Development Player completed 20 crossings on DX12 and on the DX11 repeat, with zero activation errors in the defined stable bands. The initial DX11 run reached crossing 13 without a positive meniscus capture. Its height estimate jumped by approximately 2.2 m between consecutive frames. The failed report and the same-build successful repeat are both retained. [Baseline, tuned captures, test XML and Player journals](Evidence/P14-WaterlineColour-DX11-DX12.zip).
+
+## P14.2 Intel DX12 spectrum initialization
+
+The isolated FFT probe used the authored estuary spectrum at resolution 128 on Intel Iris Xe with driver 32.0.101.6790. GPU input powers matched CPU data exactly. Before the fix, Intel DX12 produced a coefficient peak between zero and 0.01260 across four allocations and repeated dispatches versus a stable 0.06789 on Intel DX11. Diagnostic writes confirmed stable parameter bindings and all 16 layers accepted writes across the full 128 × 128 dispatch. The original kernel's intermediate terms were absent in frequency bands where DX11 returned nonzero values. Explicit interpolation and a fixed cascade count did not restore the reference result.
+
+The kernel now uses explicit signed coordinates and a single output write after evaluating the original frequency mask. The spectrum equations and mask membership are unchanged. Four fresh initializations and their repeated dispatches per adapter/API produced the same measured spectrum and displacement peaks, approximately 0.067887 and 0.686035. Each of the four Intel/RTX DX11/DX12 combinations passed the initialization probe, the paired attenuation test and the authored route test. Intel DX12 bay RMS recovered to 0.32974 m versus 0.32977 m on Intel DX11. The 597-item source audit verifies the original GUID and reports the pinned compatibility change. [Initial and fixed probes, route samples and source audit](Evidence/P14-IntelSpectrumFix.zip).
+
+Full batch EditMode passed 154/154 on RTX DX11 and DX12. The rebuilt large-waves Windows Development Player passed startup, live surface queries and a current-LOD capture on Intel with both APIs. Both Player runs reported zero errors. [Full-suite XML, build and Player reports](Evidence/P14-IntelSpectrumFix.zip).
+
+## P14.2 Initial estuary scene
+
+The port-owned `River_Estuary` scene uses the original LakesAndRivers terrain and spline inputs. Its camera travels about 130 m in plan view from the narrow channel to the open bay in 18 s. A shared water material with shallow scattering and a local foam profile make the shallow bed and shoreline visible through the same water surface. Both RTX 3050 Ti runs completed the 216-frame route and exported 129 samples at each of three 64 m native LOD1 sections. Initial measurement attempts exceeded the LOD0 footprint. A subsequent rerun exposed test cleanup leaving Unity time scale at zero, which was restored and checked by the route movement assertion.
+
+At river, mouth and bay centers, measured water depth was 0.878, 1.924 and 1.863 m. Flow speed decreased from 2.999 to 0.029 to 0 m/s. At the river section, two wet foam bands spanned approximately 1.5 m and 1.0 m at a foam threshold of 0.1 and 0.5 m sample spacing. RTX center RMS displacement was 0.02660/0.02032/0.02378 m on both APIs in this initial profile. This is a short local sample and does not establish an attenuation distance. The default Intel Iris Xe runs matched the depth and flow sections, but offshore RMS was 0.02376 m on DX11 and zero on DX12. The Intel DX12 discrepancy remains open. [Route videos, fields and failed/accepted reports](Evidence/P14-Estuary-Prototype.zip).
+
+## P14.2 Tuned offshore waves and paired attenuation profile
+
+The estuary uses its own 2–32 m offshore spectrum controls, 48 km/h wind and a 2 m cutoff for shallow-water attenuation. The original scene and shared compute algorithms were preserved. The paired measurement isolated the offshore input and varied only its shallow-water setting. At each of 25 wet stations it sampled the same 48 phases with attenuation on and off. Stations followed the nearest wet sample when the camera crossed a bank. The longest station interval was 6.66 m.
+
+On RTX 3050 Ti both APIs passed the native profile and the 216-frame route with all authored inputs. At the bay the paired RMS displacement was 0.330/0.340 m with attenuation on/off. In the river it was 0.086/0.124 m, a 31% reduction. With 15% loss as the criterion, the interpolated shoreline-to-bay profile gave about 39 m of contiguous affected water from the river end. The footage shows the shallow-to-deep color transition through one material. The existing three sections supply the independent flow and foam measurements. [Tuned videos, paired phases and reports](Evidence/P14-Estuary-Attenuation.zip).
+
+On Intel Iris Xe DX11 the tuned bay reached 0.330 m RMS. On DX12 two fresh runs produced raw FFT peaks of 0.00472 and 0.20630 m, against 0.64258 m on RTX and Intel DX11 under the same profile. In the DX12 resolution sweep the first spectrum buffer read zero at 32, 64 and 128. At 256 it produced nonzero but weaker coefficients than Intel DX11. A repeat passed the fixture's minimum signal threshold, with 0.070 m bay RMS. Intel parity is unaccepted and changing resolution alone has not established a fix. The first detectable discrepancy is in spectrum initialization, upstream of the surface composition. [Intel attempts and FFT stage data](Evidence/P14-Estuary-Attenuation.zip).
+
+## P15.0 Fixed-weather continuity baseline
+
+`FixedWeatherMeasuresFrameToFrameSurfaceChanges` sampled the native displacement texture at three fixed locations away from the boat for 20 s per wind setting at 60 Hz. Heights are vertical displacement, normals come from spatial differences in the displaced surface and velocities are finite differences of the three displacement components. These measurements describe the GPU surface at the sampled points. Collision query latency and boat behavior during transitions have their own checks.
+
+Across 25 and 100 km/h and both APIs, the largest observed step was 0.05164 m in height, 7.652° in normal angle and 1.483 m/s in velocity vector magnitude of the difference. The initial transition limits for this fixture are **0.065 m, 9.6°, 1.86 m/s per frame**, approximately 25% above those maxima. Apply them at the same cadence and compare the final storm headings with their own steady runs before accepting a transition. The focused Editor run passed 3/3 on both APIs, including the two existing large-wave tests. [CSV, percentile summary, XML and logs](Evidence/P15-FixedWeather-DX11-DX12.zip).
+
+## P15.0 Native FFT transition control
+
+`StormTransitionRetargetsWithoutReplacingNativeSources` ran a real GPU fixture in `Ocean_LargeWaves` with separate long-swell and three wind FFT sources. At the first retarget, calm and original-heading storm weights were approximately 0.47 and 0.53. The call preserved both weights and a four-frame ocean pause held them fixed. The sampled maximum weight-vector step was 0.02312 at 60 Hz; weights stayed nonnegative and summed to one within 0.0001 while the swell weight stayed at 0.25.
+
+The frozen-phase fixture measured 0.12648 m peak displacement change on entering storm, 0.46497 m between storm headings and 0.000598 m residual after returning to calm. The first attempt included the boat's evolving dynamic-wave contribution in the combined texture and failed the same-phase restoration check on both APIs (0.01292/0.06110 m residual). The corrected causal control isolates the FFT field with dynamic waves disabled only for that test. It passes 1/1 on DX11 and DX12 at the original tolerance. The live test must still include foam, boat wake, buoyancy and time-varying surface differences. [Initial and corrected controls](Evidence/P15-StormTransition-DX11-DX12.zip).
+
+The full batch suite ran from a short path after an initial long-path import failure. DX12 passed 149/149. The DX11 full report has 140 passes and nine missing-input failures from the isolated copy. With the reference manifests and upstream source available, the same nine test cases passed on DX11. Both reports are retained. [Batch reports and setup diagnostics](Evidence/P15-StormTransition-DX11-DX12.zip).
+
+## P15.0 Authored dynamic weather in Ocean_LargeWaves
+
+The original fixed-wave route starts by default. Enabling the weather rig switches to a separate long-swell FFT source and three local wind FFT inputs. During a direction change the long swell retains its heading and steady storm amplitude while the old and turned wind-wave fields overlap. Swell amplitude follows the combined storm weight when entering or leaving storm. The first calibration kept swell at a fixed 0.35 weight and failed to provide a distinct storm: H1/3 was 2.036 m in calm and 2.184/2.245 m in the two storm directions. The final calibration uses 0.20 in calm and 0.80 in both storms.
+
+The two scene tests passed on DX11/DX12. Each fixed endpoint was measured at three LOD0 points over 240 s with 0.25 s samples. Pooled H1/3 was **1.302 m calm, 4.926 m storm and 4.805 m turned storm** on both APIs. Mean measured periods were 5.84, 9.42 and 9.28 s respectively. Complete period ranges and samples are in the archive.
+
+The 47 s live sequence ran at 60 Hz with the original boat and foam/wake simulations active. It entered storm, retargeted twice during the wind turn, reached the turned storm and returned to calm. Across both APIs the largest sampled steps were 0.04346 m in height, 7.946° in normal angle and 1.173 m/s in change of velocity vector, within the P15.0 limits. Both simulation managers kept their identities. All 100 texture checks found active LOD0 foam and wake on each API. The boat remained within −3.62 to +3.52 m altitude. Returning to fixed waves restored the authored FFT source. [Scene test reports, original and tuned settings, endpoint and per-frame samples](Evidence/P15-LiveWeather-DX11-DX12.zip).
+
+The separate Development Player built with strict variant matching. Its fixed startup mode passed the scene-load, surface-query and current-LOD capture smoke on DX11 and DX12 with zero reported errors. The dynamic sequence and commands were exercised by the Editor scene tests above. [Build and Player reports](Evidence/P15-LiveWeather-DX11-DX12.zip).
+
+## P14.0–P14.1 Visual baseline and storm material
+
+The Windows diagnostic Player recorded 252 frames of `Ocean_LargeWaves` (21 s) and 72 frames of the real `LakesAndRivers` (6 s) on each API. Both scenes used the PC URP profile, 640 × 360, render scale 1 and no camera post-processing or AA. Capture ran at 12 fps with 60 simulation steps per second. The ocean used the existing route, 45° sun elevation and 100 km/h wind at heading 0°. The river used a fixed camera above the bank. The per-frame CSVs include camera pose, water-relative height, simulation time and LOD scale. All four runs reported zero errors. The ocean route crossed the surface on both APIs and sampled LOD scales 8, 16 and 32. The four encoded videos decoded successfully. [Videos, CSVs, reports and logs](Evidence/P14-VisualBaseline-DX11-DX12.zip).
+
+At the waterline, the original material shows bright bands across the horizon on both sides of the boat. Compare directional highlight width and the fraction of bright pixels in those water-only bands at identical camera pose and wave phase. Underwater the original image becomes dark and the hull silhouette is hard to distinguish in some poses. Compare fixed-depth visibility and luminance in P14.3. The river channel reads as nearly black against the bank in the top-down view. Compare shore contrast and the width of the visible transition at fixed depth in P14.2. A comparable Crest 5.10.2 Player or package was unavailable in this project.
+
+A separate ordinary-render run at 1280 × 720 used the same ocean route and profile. After 10 s warmup, each API sampled one 21 s run on the RTX 3050 Ti Laptop with the window focused throughout. DX11 reported GPU p50/p95 of 1.779/1.961 ms (6,081 samples). DX12 reported 0.822/1.195 ms (5,323 samples). These are initial observations from separate runs. The three 60 s runs per API and comparison against tuned visuals belong to P14.6.
+
+The first P14.1 material pass changed only the large-wave demo material, increasing environment roughness from 0 to 0.26 and reducing directional highlight boost from 7 to 5. The Player recorded all 252 frames at each of 45° and 8° on DX11 and DX12 with zero errors. Inspected frames showed less intense bright bands while wave shapes remained visible. A phase offset prevented frame-paired estimates from the preliminary recordings. After pinning the ocean clock to frame count, two 8° runs produced identical ocean-clock values at all 252 samples (1.01666677 to 21.9333344 s) across APIs. [Preliminary recordings and clock verification](Evidence/P14-VisualBaseline-DX11-DX12.zip).
+
+The subsequent phase-matched comparison used 252 images per variant, elevation and API. Camera pose components differed by at most 0.000018. In two water regions beside the boat during the first 24 images, pixels at grayscale value 200 or above dropped from 10.07–10.14% to 0.002–0.062%. This measures the bright bands with the scene's original sun azimuth. For each of the four recorded LOD scale changes, mean whole-image grayscale change per step stayed below the largest of the six adjacent steps. The largest scale-change step dropped from 14.68 to 9.57 out of 255 at 45° and from 14.46 to 9.34 at 8°. The inspected transition pairs retain the boat wake and continuous water. These measurements cover the recorded route at 12 fps. They do not isolate sub-frame behavior or measure a sun path aligned to the camera.
+
+The large-waves scene now uses its own foam settings. Coverage increased from 0.55 to 0.72, generation strength from 1 to 1.4 and fade rate from 0.8 to 0.95. The 45° pairs with and without the profile match ocean time and LOD at all 252 samples per API. In the two water regions beside the boat, roughly 3,220 of 672,000 pixel samples brightened by at least 12 gray levels, with isolated whitecaps visible beyond the boat. The focused Unity tests passed 2/2 per API with the profile assigned. LOD0 foam remained nonzero, the route exercised scales 8–32, and the measured H1/3 remained 4.973 m on both APIs. [Paired videos, analysis, XML and logs](Evidence/P14-StormAppearance-DX11-DX12.zip).
+
+The final P14.1 control aligned the sun with the near-surface view at 8° elevation and 183° yaw. All six recordings completed the 252-frame route with zero reported errors. At luma at least 220, the median nonempty horizontal span in the central foreground dropped from 47–48 px in P13 to 39 px with the final material on both APIs. The central reflection remained visible, with about 10.1% of the measured pixels above threshold. The isolated normal-map toggle changed mean lateral luma by 3.49–3.52 out of 255. The final material uses the existing diagonal two-layer scroll at scale 40 and strength 0.08. It is a fixed-wind scene setting. Visual checks at the LOD changes showed no separate breaks in the bright path or foam. The final focused run retained H1/3 4.973 m. [Aligned captures, measurement recipe and build log](Evidence/P14-SunPath-DX11-DX12.zip).
 
 ## P13.7 Final Windows release verification
 

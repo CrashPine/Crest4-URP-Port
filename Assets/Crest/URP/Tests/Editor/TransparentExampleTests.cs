@@ -285,6 +285,114 @@ public partial class MaskedExampleTests
         }
     }
 
+    [UnityTest, Timeout(180000)]
+    public IEnumerator MovingWaterVolumeContainsOpaqueAndTransparentFog()
+    {
+        OceanRenderer.EnableGraphicsInBatchMode = true;
+        EditorSceneManager.OpenScene("Assets/CrestPortDemos/Ocean_LargeWaves.unity");
+        yield return new EnterPlayMode();
+        TransparentSetup(false);
+        AuxiliaryLight();
+        _camera.cullingMask |= 1 << 4;
+        _camera.orthographic = false;
+        _camera.fieldOfView = 52;
+        var ocean = OceanRenderer.Instance;
+        ocean.ViewCamera = _camera;
+        var clock = ocean.gameObject.AddComponent<TimeProviderCustom>();
+        clock._overrideTime = clock._overrideDeltaTime = true;
+        ocean.PushTimeProvider(clock);
+
+        // Isolate attenuation from caustics, which can change colour at zero fog density.
+        var surface = Own(new Material(ocean.OceanMaterial));
+        surface.DisableKeyword("_CAUSTICS_ON");
+        surface.SetVector("_DepthFogDensity", new Vector4(.08f, .08f, .08f, 1));
+        ocean.OceanMaterial = surface;
+
+        var volume = Own(GameObject.CreatePrimitive(PrimitiveType.Cube));
+        volume.name = "Closed water volume";
+        volume.transform.position = new Vector3(0, -1.4f, 1);
+        volume.transform.localScale = new Vector3(4.8f, 6, 7);
+        volume.GetComponent<Renderer>().enabled = false;
+        var fog = _camera.gameObject.AddComponent<UnderwaterRenderer>();
+        fog.enabled = false;
+        fog._mode = UnderwaterRenderer.Mode.Volume;
+        fog._volumeGeometry = volume.GetComponent<MeshFilter>();
+        fog.EnableShaderAPI = true;
+        var fogSettings = new SerializedObject(fog);
+        fogSettings.FindProperty("_meniscus").boolValue = false;
+        fogSettings.ApplyModifiedPropertiesWithoutUndo();
+        fog.enabled = true;
+
+        _transparent.SetColor("_Color", new Color(.65f, .23f, .12f, .6f));
+        _quad.transform.position = new Vector3(0, -2.2f, 1);
+        _quad.transform.localScale = new Vector3(7, 3, 1);
+        var backdrop = Own(GameObject.CreatePrimitive(PrimitiveType.Quad));
+        backdrop.layer = 5;
+        backdrop.transform.position = new Vector3(0, -2.5f, 7);
+        backdrop.transform.localScale = new Vector3(18, 12, 1);
+        var background = Own(new Material(Shader.Find("Universal Render Pipeline/Unlit")));
+        background.SetColor("_BaseColor", new Color(.55f, .6f, .65f, 1));
+        backdrop.GetComponent<Renderer>().sharedMaterial = background;
+
+        var outer = new Bounds(Vector3.zero, Vector3.one * 1.08f);
+        var inverse = volume.transform.worldToLocalMatrix;
+        string csv = $"Evidence/P14-VolumeFog-{SystemInfo.graphicsDeviceType}.csv";
+        File.WriteAllText(csv, "pose,phase_s,camera_x_m,camera_y_m,exterior_samples,opaque_exterior,transparent_exterior,opaque_interior,transparent_interior\n");
+        for (int pose = 0; pose < 20; pose++)
+        {
+            float angle = pose * (2 * Mathf.PI / 20);
+            clock._time = 1 + pose * .31f;
+            var position = new Vector3(1.7f * Mathf.Sin(angle), -.8f + 1.8f * Mathf.Cos(angle), -8);
+            _camera.transform.SetPositionAndRotation(position, Quaternion.LookRotation(new Vector3(0, -2.25f, 4) - position));
+            for (int frame = 0; frame < (pose == 0 ? 16 : 3); frame++) yield return null;
+            Assert.That(ocean.CurrentTime, Is.EqualTo(clock._time));
+            Assert.That(BuildCommandBufferBase._lastUpdateFrame, Is.EqualTo(OceanRenderer.FrameCount));
+            bool save = pose == 0 || pose == 10;
+            string label = $"P14-VolumeFog-{pose:D2}";
+
+            fog._depthFogDensityFactor = 0;
+            _transparent.SetFloat("_FogMultiplier", 0);
+            var clear = TransparentCapture(label + "-Clear", save);
+            fog._depthFogDensityFactor = 1;
+            var opaque = TransparentCapture(label + "-Opaque", save);
+            _transparent.SetFloat("_FogMultiplier", 1);
+            var both = TransparentCapture(label + "-Both", save);
+            fog._depthFogDensityFactor = 0;
+            _transparent.SetFloat("_FogMultiplier", 0);
+            Assert.That(TransparentCapture(label + "-Restored", false), Is.EqualTo(clear), label);
+
+            int exterior = 0, opaqueLeak = 0, transparentLeak = 0, opaqueResponse = 0, transparentResponse = 0;
+            var inner = new Bounds(Vector3.zero, Vector3.one * .92f);
+            for (int y = 2; y < H - 2; y++)
+            for (int x = 2; x < W - 2; x++)
+            {
+                int pixel = y * W + x;
+                var ray = _camera.ViewportPointToRay(new Vector3((x + .5f) / W, (y + .5f) / H));
+                var local = new Ray(inverse.MultiplyPoint3x4(ray.origin), inverse.MultiplyVector(ray.direction));
+                bool opaqueChanged = RgbDelta(clear[pixel], opaque[pixel]) > .01f;
+                bool transparentChanged = RgbDelta(opaque[pixel], both[pixel]) > .01f;
+                if (!outer.IntersectRay(local))
+                {
+                    exterior++;
+                    if (opaqueChanged) opaqueLeak++;
+                    if (transparentChanged) transparentLeak++;
+                }
+                else if (inner.IntersectRay(local))
+                {
+                    if (opaqueChanged) opaqueResponse++;
+                    if (transparentChanged) transparentResponse++;
+                }
+            }
+            File.AppendAllText(csv, FormattableString.Invariant(
+                $"{pose},{clock._time:R},{position.x:R},{position.y:R},{exterior},{opaqueLeak},{transparentLeak},{opaqueResponse},{transparentResponse}\n"));
+            Assert.That(exterior, Is.GreaterThan(1000), label);
+            Assert.That(opaqueResponse, Is.GreaterThan(1000), label);
+            Assert.That(transparentResponse, Is.GreaterThan(100), label);
+            Assert.That(opaqueLeak, Is.Zero, label);
+            Assert.That(transparentLeak, Is.Zero, label);
+        }
+    }
+
     static float RgbDelta(Color a, Color b)
         => Mathf.Abs(a.r - b.r) + Mathf.Abs(a.g - b.g) + Mathf.Abs(a.b - b.b);
 

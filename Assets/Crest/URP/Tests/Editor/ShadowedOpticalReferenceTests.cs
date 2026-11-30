@@ -51,16 +51,21 @@ public class ShadowedOpticalReferenceTests
  public IEnumerator ShadowedCausticsRespectNativeVolumeBoundary()
   => RunShadowedOptics(volumeOnly: true);
 
- IEnumerator RunShadowedOptics(bool volumeOnly)
+ [UnityTest, Timeout(180000)]
+ public IEnumerator MovingWaterlineRefractionAndShadowedColour()
+  => RunShadowedOptics(volumeOnly: false, moving: true);
+
+ IEnumerator RunShadowedOptics(bool volumeOnly, bool moving = false)
  {
   _pipeline=GraphicsSettings.defaultRenderPipeline;_quality=QualitySettings.renderPipeline;
   _captureRate=Time.captureFramerate;_oldShadows=QualitySettings.shadows;_oldProjection=QualitySettings.shadowProjection;_oldResolution=QualitySettings.shadowResolution;_oldDistance=QualitySettings.shadowDistance;_oldCascades=QualitySettings.shadowCascades;
-  OceanRenderer.EnableGraphicsInBatchMode=true;EditorSceneManager.OpenScene("Assets/CrestPortDemos/Ocean_Calm.unity");
+  OceanRenderer.EnableGraphicsInBatchMode=true;
+  EditorSceneManager.OpenScene(moving ? "Assets/CrestPortDemos/Ocean_LargeWaves.unity" : "Assets/CrestPortDemos/Ocean_Calm.unity");
   yield return new EnterPlayMode();Assert.That(Application.isPlaying,Is.True);
   _report = volumeOnly
    ? $"Evidence/P13-VolumeCaustics-{SystemInfo.graphicsDeviceType}.txt"
    : $"Evidence/ShadowedOpticalReference-{SystemInfo.graphicsDeviceType}.txt";
-  if (!volumeOnly)
+  if (!volumeOnly && !moving)
   {
   File.WriteAllText(_report,"P09.4 shadowed original surface/underwater comparison. Independently cleared/rendered BIRP native shadow map, screen mask and original UpdateShadow LOD shaders vs URP graph/atlas. Matching opaque receiver colour with BIRP ForwardBase shadow receiver (receive strength0); caustic shadow occlusion remains active in original Crest. Independent BIRP render starts with original white screen-shadow fallback, native collector overwrites it when active. Below view uses independently rendered above-water native LOD history copied to previous buffer (same cascade metadata, no cross-pipeline shadow data). Predefined interior max2/mean.05 RGB byte tolerance, exact URP restoration. Analytic caster XZ margin1m, viewport margin.025; both floor and water shadow boundaries excluded for above-water interiors. Whole-frame metrics retained. Hard light, one cascade/distance100/2048, zero jitter/weights1, Time.deltaTime1/60, ocean time1/delta0, flat water, refraction strength0.\n");
   _root=Path.GetFullPath("../../work/crest-upstream/crest/Assets/Crest/Crest/Shaders");
@@ -72,7 +77,8 @@ public class ShadowedOpticalReferenceTests
   Time.captureFramerate=60;QualitySettings.shadows=UnityEngine.ShadowQuality.All;QualitySettings.shadowProjection=ShadowProjection.CloseFit;QualitySettings.shadowResolution=UnityEngine.ShadowResolution.VeryHigh;QualitySettings.shadowDistance=100;QualitySettings.shadowCascades=0;
   _ocean=OceanRenderer.Instance;_camera=Camera.main;
   foreach(var cam in Object.FindObjectsByType<Camera>())cam.enabled=false;
-  foreach(var shape in Object.FindObjectsByType<ShapeWaves>())shape.enabled=false;
+  if (moving) _camera.GetComponent<Crest.URP.LargeWaveCameraRoute>().enabled = false;
+  else foreach(var shape in Object.FindObjectsByType<ShapeWaves>())shape.enabled=false;
   _camera.fieldOfView=60;_camera.aspect=(float)Width/Height;_camera.orthographic=false;_camera.nearClipPlane=.1f;_camera.farClipPlane=150;_camera.cullingMask=(1<<4)|(1<<5);
   _camera.clearFlags=CameraClearFlags.SolidColor;_camera.backgroundColor=new Color(.17f,.24f,.35f);_camera.allowHDR=_camera.allowMSAA=false;_camera.depthTextureMode=DepthTextureMode.Depth;_camera.renderingPath=RenderingPath.Forward;
   var data=_camera.GetUniversalAdditionalCameraData();data.renderPostProcessing=false;data.renderShadows=true;data.requiresDepthTexture=true;data.taaSettings.mipBias=0;
@@ -81,14 +87,21 @@ public class ShadowedOpticalReferenceTests
   _surface=Own(new Material(_ocean.OceanMaterial));
   foreach(var key in new[]{"_FOAM_ON","_CAUSTICS_ON","_APPLYNORMALMAPPING_ON","_CLIPSURFACE_ON"})_surface.DisableKeyword(key);
   _surface.EnableKeyword("_UNDERWATER_ON");_surface.EnableKeyword("_SHADOWS_ON");_surface.EnableKeyword("_TRANSPARENCY_ON");
-  if (volumeOnly) _surface.SetInt("_CullMode", (int)CullMode.Off);
-  _surface.SetFloat("_Underwater",1);_surface.SetFloat("_Shadows",1);_surface.SetFloat("_Transparency",1);_surface.SetFloat("_RefractionStrength",0);
+  if (volumeOnly || moving) _surface.SetInt("_CullMode", (int)CullMode.Off);
+  _surface.SetFloat("_Underwater",1);_surface.SetFloat("_Shadows",1);_surface.SetFloat("_Transparency",1);
+  if (!moving) _surface.SetFloat("_RefractionStrength",0);
   _surface.SetFloat("_Foam",0);_surface.SetFloat("_Caustics",0);_surface.SetFloat("_ApplyNormalMapping",0);
-  _surface.SetVector("_DepthFogDensity",new Vector4(.06f,.035f,.02f,1));_surface.SetColor("_DiffuseShadow",new Color(.025f,.04f,.055f));
+  if (!moving)
+  {
+   _surface.SetVector("_DepthFogDensity",new Vector4(.06f,.035f,.02f,1));_surface.SetColor("_DiffuseShadow",new Color(.025f,.04f,.055f));
+  }
   _surface.SetFloat("_CausticsFocalDepth",8);_surface.SetFloat("_CausticsDepthOfField",10);_surface.SetFloat("_CausticsStrength",3.2f);_ocean.OceanMaterial=_surface;
   var settings=new SerializedObject(_ocean);settings.FindProperty("_minScale").floatValue=8;settings.FindProperty("_maxScale").floatValue=8;settings.FindProperty("_createShadowData").boolValue=true;
   settings.FindProperty("_createFoamSim").boolValue=false;settings.FindProperty("_createClipSurfaceData").boolValue=false;settings.ApplyModifiedPropertiesWithoutUndo();
-  var animated=Own(Object.Instantiate(_ocean._lodDataAnimWaves.Settings));animated.CollisionSource=SimSettingsAnimatedWaves.CollisionSources.None;_ocean._simSettingsAnimatedWaves=animated;
+  if (!moving)
+  {
+   var animated=Own(Object.Instantiate(_ocean._lodDataAnimWaves.Settings));animated.CollisionSource=SimSettingsAnimatedWaves.CollisionSources.None;_ocean._simSettingsAnimatedWaves=animated;
+  }
   var depth=Own(ScriptableObject.CreateInstance<SimSettingsSeaFloorDepth>());depth._allowVaryingWaterLevel=false;_ocean._simSettingsSeaFloorDepth=depth;
   var shadowSettings=Own(ScriptableObject.CreateInstance<SimSettingsShadow>());shadowSettings._jitterDiameterSoft=shadowSettings._jitterDiameterHard=0;shadowSettings._currentFrameWeightSoft=shadowSettings._currentFrameWeightHard=1;_ocean._simSettingsShadow=shadowSettings;
   var floor=GameObject.CreatePrimitive(PrimitiveType.Plane);floor.layer=5;floor.transform.position=new Vector3(0,-8,0);floor.transform.localScale=Vector3.one*20;
@@ -99,7 +112,13 @@ public class ShadowedOpticalReferenceTests
   SetView(false);for(int i=0;i<12;i++)yield return null;
   _clock=_ocean.gameObject.AddComponent<TimeProviderCustom>();_clock._overrideTime=_clock._overrideDeltaTime=true;_clock._time=1;_clock._deltaTime=0;_ocean.PushTimeProvider(_clock);
   _target=Own(new RenderTexture(Width,Height,24,RenderTextureFormat.ARGB32));_target.Create();
-  _fog=_camera.gameObject.AddComponent<UnderwaterRenderer>();_fog.EnableShaderAPI=false;_fog._copyOceanMaterialParamsEachFrame=true;
+  _fog = moving ? _camera.GetComponent<UnderwaterRenderer>() : _camera.gameObject.AddComponent<UnderwaterRenderer>();
+  _fog.EnableShaderAPI=moving;_fog._copyOceanMaterialParamsEachFrame=true;
+  if (moving)
+  {
+   yield return CheckMovingWaterline();
+   yield break;
+  }
   if (volumeOnly)
   {
    yield return CheckVolumeCaustics();
@@ -123,6 +142,144 @@ public class ShadowedOpticalReferenceTests
   }
   Assert.That(_errors,Is.Empty,"All predefined original-reference comparisons and feature controls must pass.");
  }
+ IEnumerator CheckMovingWaterline()
+ {
+  const string prefix = "P14-WaterlineOptics";
+  _report = $"Evidence/{prefix}-{SystemInfo.graphicsDeviceType}.csv";
+  File.WriteAllText(_report, "phase_s,view,camera_y_m,surface_y_m,main_view_refraction_pixels,transmission_refraction_pixels,lit_samples,lit_r,lit_g,lit_b,shadow_samples,shadow_r,shadow_g,shadow_b,caster_response_samples\n");
+  var tile = Own(new Texture2D(2, 2, TextureFormat.RGBA32, false));
+  var tint = new Color(.48f,.64f,.7f);
+  tile.SetPixels(new[] { Color.white, tint, tint, Color.white });
+  tile.filterMode = FilterMode.Point;
+  tile.Apply();
+  var floor = Own(new Material(Shader.Find("Universal Render Pipeline/Lit")));
+  floor.SetColor("_BaseColor", new Color(.65f,.58f,.48f));
+  floor.SetTexture("_BaseMap", tile);
+  floor.SetTextureScale("_BaseMap", new Vector2(30,30));
+  _receiver.sharedMaterial = floor;
+  _caster.transform.position = new Vector3(3,5,-4);
+  _caster.SetActive(true);
+  _surface.EnableKeyword("_APPLYNORMALMAPPING_ON");
+  _surface.SetFloat("_ApplyNormalMapping", 1);
+  var opaque = Own(new Material(Shader.Find("Universal Render Pipeline/Lit")));
+  opaque.SetColor("_BaseColor", new Color(.85f,.55f,.1f));
+  var transparent = Own(new Material(Shader.Find("Crest/Examples/UnderwaterTransparentSurfaceShader")));
+  transparent.SetColor("_Color", new Color(.16f,.75f,.45f,.65f));
+  transparent.SetFloat("_FogMultiplier", 1f);
+  Reference(PrimitiveType.Cube, "Opaque waterline post", new Vector3(-2,-1,-3), new Vector3(.55f,4,.5f), opaque);
+  Reference(PrimitiveType.Quad, "Transparent waterline panel", new Vector3(2,-1,-3), new Vector3(1.5f,3,1), transparent);
+  var abovePattern = Own(new Material(floor));
+  abovePattern.SetTextureScale("_BaseMap", new Vector2(12,4));
+  var aboveTarget = Reference(PrimitiveType.Quad, "Above-water transmission target", new Vector3(0,3.5f,-8), new Vector3(10,8,1), abovePattern);
+  aboveTarget.transform.rotation = Quaternion.Euler(-90,0,0);
+  _shadow = _ocean._lodDataShadow;
+  Assert.That(_shadow, Is.Not.Null);
+  float refraction = _surface.GetFloat("_RefractionStrength");
+  Assert.That(refraction, Is.InRange(.01f,.35f), "Keep the demo waterline refraction subtle.");
+  var sample = new SampleHeightHelper();
+  Own(new GameObject("Waterline query pacing")).AddComponent<BoatProbesQueryFence>();
+  float previousHeight = float.NaN;
+  foreach (float phase in new[] { 1f, 5f })
+  {
+   _clock._time = phase;
+   float height = float.NaN;
+   int ready = 0;
+   for (int frame = 0; frame < 120 && ready < 3; frame++)
+   {
+    sample.Init(new Vector3(0,0,-10), 0f, true);
+    if (sample.Sample(out float value) && float.IsFinite(value) && frame >= 20)
+    {
+     ready = float.IsFinite(height) && Mathf.Abs(height - value) < .001f ? ready + 1 : 1;
+     height = value;
+    }
+    yield return null;
+   }
+   Assert.That(ready, Is.EqualTo(3), "The FFT query must settle at the new phase before capture.");
+   if (float.IsFinite(previousHeight)) Assert.That(Mathf.Abs(height - previousHeight), Is.GreaterThan(.015f));
+   previousHeight = height;
+
+   Vector3 aboveLit = Vector3.zero;
+   foreach (bool below in new[] { false, true })
+   {
+    _below = below;
+    float y = height + (below ? -.34f : .34f);
+    _camera.transform.SetPositionAndRotation(new Vector3(0,y,-10), Quaternion.LookRotation(new Vector3(0,-.27f,1)));
+    for (int frame = 0; frame < 12; frame++) yield return null;
+    Assert.That(_ocean.CurrentTime, Is.EqualTo(phase));
+    string view = below ? "Below" : "Above";
+    string label = $"{phase:F0}-{view}";
+    SetCaustics(true);
+    _surface.SetFloat("_RefractionStrength", 0);
+    var off = Capture(label + "-Off", false, prefix);
+    _surface.SetFloat("_RefractionStrength", refraction);
+    var on = Capture(label + "-On", false, prefix);
+    _surface.SetFloat("_RefractionStrength", 0);
+    _caster.SetActive(false);
+    var noCaster = Capture(label + "-NoCaster", false, prefix);
+    _caster.SetActive(true);
+    Assert.That(Capture(label + "-Restored", false, prefix), Is.EqualTo(off), label);
+    int changed = Different(off, on);
+    Vector3 lit = Vector3.zero, shadow = Vector3.zero;
+    int litCount = 0, shadowCount = 0, casterResponse = 0;
+    for (int pixel = 0; pixel < on.Length; pixel++)
+    {
+     // The lower image region contains the receiver and omits the horizon.
+     if (pixel / Width >= Height / 3 || !Interior(pixel, out bool occluded)) continue;
+     var rgb = new Vector3(on[pixel].r,on[pixel].g,on[pixel].b);
+     if (occluded)
+     {
+      shadow += rgb;
+      shadowCount++;
+      if (PixelDelta(off[pixel], noCaster[pixel]) > 6) casterResponse++;
+     }
+     else { lit += rgb; litCount++; }
+    }
+    lit /= Mathf.Max(litCount,1);
+    shadow /= Mathf.Max(shadowCount,1);
+    int transmitted = changed;
+    if (below)
+    {
+     // Look through the water-air transmission cone. The floor view approaches grazing incidence instead.
+     _camera.transform.rotation = Quaternion.LookRotation(new Vector3(0,2f,1));
+     var transmissionOff = Capture(label + "-TransmissionOff", false, prefix);
+     _surface.SetFloat("_RefractionStrength", refraction);
+     var transmissionOn = Capture(label + "-TransmissionOn", false, prefix);
+     _surface.SetFloat("_RefractionStrength", 0);
+     Assert.That(Capture(label + "-TransmissionRestored", false, prefix), Is.EqualTo(transmissionOff), label);
+     transmitted = Different(transmissionOff, transmissionOn);
+    }
+    File.AppendAllText(_report, FormattableString.Invariant(
+     $"{phase:R},{view},{y:R},{height:R},{changed},{transmitted},{litCount},{lit.x:R},{lit.y:R},{lit.z:R},{shadowCount},{shadow.x:R},{shadow.y:R},{shadow.z:R},{casterResponse}\n"));
+    Assert.That(transmitted, Is.GreaterThan(100), $"Visible near-surface refraction in {label}");
+    Assert.That(litCount, Is.GreaterThan(100), label);
+    Assert.That(shadowCount, Is.GreaterThan(100), label);
+    Assert.That(casterResponse, Is.GreaterThan(100), $"Native caster must visibly affect the floor in {label}");
+    Assert.That(lit.x + lit.y + lit.z, Is.GreaterThan(shadow.x + shadow.y + shadow.z), label);
+    if (below)
+    {
+     var jump = lit - aboveLit;
+     Assert.That(Mathf.Max(Mathf.Abs(jump.x), Mathf.Abs(jump.y), Mathf.Abs(jump.z)), Is.LessThanOrEqualTo(16f),
+      $"Keep the average lit-floor RGB transition within 16 display bytes at phase {phase}.");
+     Assert.That(Mathf.Min(lit.x, lit.y, lit.z), Is.GreaterThanOrEqualTo(40f), $"The lit floor must remain readable at phase {phase}.");
+    }
+    else aboveLit = lit;
+   }
+  }
+
+  GameObject Reference(PrimitiveType type, string name, Vector3 position, Vector3 scale, Material material)
+  {
+   var reference = Own(GameObject.CreatePrimitive(type));
+   reference.name = name;
+   reference.layer = 5;
+   reference.transform.position = position;
+   reference.transform.localScale = scale;
+   var renderer = reference.GetComponent<Renderer>();
+   renderer.sharedMaterial = material;
+   renderer.shadowCastingMode = ShadowCastingMode.Off;
+   return reference;
+  }
+ }
+
  IEnumerator CheckVolumeCaustics()
  {
   const string prefix = "P13-VolumeCaustics";

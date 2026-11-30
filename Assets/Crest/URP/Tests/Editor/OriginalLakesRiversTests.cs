@@ -1,10 +1,13 @@
 // Crest 4 URP port. MIT; see LICENSE.Crest.
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using Crest;
+using Crest.URP;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -27,6 +30,436 @@ public class OriginalLakesRiversTests
         RenderPipeline.SubmitRenderRequest(camera,new UniversalRenderPipeline.SingleCameraRequest{destination=_target});var previous=RenderTexture.active;var cpu=new Texture2D(640,360,TextureFormat.RGBA32,false);
         try{RenderTexture.active=_target;cpu.ReadPixels(new Rect(0,0,640,360),0,0);cpu.Apply();var pixels=cpu.GetPixels32();File.WriteAllBytes(_stem+"-"+state+".png",cpu.EncodeToPNG());Assert.That(pixels.Count(c=>c.r>245&&c.g<10&&c.b>245),Is.Zero);return pixels;}
         finally{RenderTexture.active=previous;Object.DestroyImmediate(cpu);}
+    }
+
+    [UnityTest, Timeout(240000)]
+    public IEnumerator PortEstuaryRouteAndNativeSections()
+    {
+        bool graphics = OceanRenderer.EnableGraphicsInBatchMode;
+        _capture = Time.captureFramerate;
+        _scale = Time.timeScale;
+        OceanRenderer.EnableGraphicsInBatchMode = true;
+        EditorSceneManager.OpenScene("Assets/CrestPortDemos/River_Estuary.unity");
+        yield return new EnterPlayMode();
+        var ocean = OceanRenderer.Instance;
+        var camera = Camera.main;
+        var route = camera.GetComponent<EstuaryCameraRoute>();
+        string directory = $"Builds/P14-EstuaryTuned/{SystemInfo.graphicsDeviceVendorID:x4}-{SystemInfo.graphicsDeviceType}";
+        Directory.CreateDirectory(directory);
+        _stem = directory + "/estuary";
+        var clock = new GameObject("Estuary clock").AddComponent<TimeProviderCustom>();
+        clock._overrideTime = true;
+        ocean.PushTimeProvider(clock);
+        _target = new RenderTexture(640, 360, 24, RenderTextureFormat.ARGB32);
+        try
+        {
+            Assert.That(route, Is.Not.Null);
+            Assert.That(ocean.OceanMaterial.name, Is.EqualTo("River_Estuary"));
+            Assert.That(ocean._simSettingsFoam._shorelineFoamStrength, Is.GreaterThan(0f));
+            camera.aspect = 16f / 9f;
+            Assert.That(_target.Create(), Is.True);
+            Time.captureFramerate = 60;
+            Time.timeScale = 1;
+            ocean.ViewCamera = camera;
+            route.enabled = false;
+            route.SetProgress(0f);
+            for (int i = 0; i < 120; i++)
+            {
+                clock._time = i / 60f;
+                yield return null;
+            }
+
+            route.enabled = true;
+            int frames = Mathf.RoundToInt(route.Duration * 12);
+            int first = Time.frameCount + 1;
+            var start = camera.transform.position;
+            for (int i = 0; i < frames; i++)
+            {
+                while (Time.frameCount < first + i * 5)
+                {
+                    clock._time = 2f + (Time.frameCount - first + 1) / 60f;
+                    yield return null;
+                }
+                _position = camera.transform.position;
+                _rotation = camera.transform.rotation;
+                Capture(camera, $"route-{i:D4}");
+            }
+            Assert.That(Vector3.Distance(start, camera.transform.position), Is.GreaterThan(120f));
+
+            route.enabled = false;
+            var report = new StringBuilder("section,offset_m,x,z,lod,texel_m,depth_m,flow_x,flow_z,foam,wave_rms_m\n");
+            for (int section = 0; section < 3; section++)
+            {
+                route.SetProgress(section * .5f);
+                for (int warm = 0; warm < 60; warm++)
+                {
+                    clock._time += 1f / 60f;
+                    yield return null;
+                }
+                // LOD0 spans only 32 m at the river pose. The next cascade covers the full 64 m survey.
+                const int slice = 1;
+                var lod = ocean._lodTransform._renderData[slice].Current;
+                var depth = ocean._lodDataSeaDepths.DataTexture;
+                var flow = ocean._lodDataFlow.DataTexture;
+                var wave = ocean._lodDataAnimWaves.DataTexture;
+                var foam = ocean._lodDataFoam.DataTexture;
+                Vector3 side = camera.transform.right;
+                const int halfSamples = 64;
+                const float offsetStep = .5f;
+                var positions = Enumerable.Range(-halfSamples, 2 * halfSamples + 1)
+                    .Select(i => camera.transform.position + offsetStep * i * side).ToArray();
+                var origin = lod._posSnapped - Vector3.one * (depth.width * .5f * lod._texelWidth);
+                var pixels = positions.Select(p => new Vector2Int(Mathf.FloorToInt((p.x - origin.x) / lod._texelWidth),
+                    Mathf.FloorToInt((p.z - origin.z) / lod._texelWidth))).ToArray();
+                int left = pixels.Min(p => p.x), bottom = pixels.Min(p => p.y);
+                int width = pixels.Max(p => p.x) - left + 1, height = pixels.Max(p => p.y) - bottom + 1;
+                Assert.That(left, Is.GreaterThanOrEqualTo(0));
+                Assert.That(bottom, Is.GreaterThanOrEqualTo(0));
+                Assert.That(left + width, Is.LessThanOrEqualTo(depth.width));
+                Assert.That(bottom + height, Is.LessThanOrEqualTo(depth.height));
+                var indices = pixels.Select(p => (p.y - bottom) * width + p.x - left).ToArray();
+                var depths = ReadEstuaryStrip(depth, slice, left, bottom, width, height);
+                var flows = ReadEstuaryStrip(flow, slice, left, bottom, width, height);
+                var foams = ReadEstuaryStrip(foam, slice, left, bottom, width, height);
+                var sumSquares = new float[positions.Length];
+                const int steps = 32;
+                for (int sample = 0; sample < steps; sample++)
+                {
+                    clock._time += .125f;
+                    yield return null;
+                    var waves = ReadEstuaryStrip(wave, slice, left, bottom, width, height);
+                    for (int i = 0; i < positions.Length; i++) sumSquares[i] += waves[indices[i]].y * waves[indices[i]].y;
+                }
+                float centerDepth = 0f;
+                for (int i = 0; i < positions.Length; i++)
+                {
+                    int index = indices[i];
+                    float waterDepth = ocean.SeaLevel - depths[index].x + depths[index].y;
+                    if (i == halfSamples) centerDepth = waterDepth;
+                    report.AppendLine(FormattableString.Invariant(
+                        $"{section},{offsetStep * (i - halfSamples):R},{positions[i].x:R},{positions[i].z:R},{slice},{lod._texelWidth:R},{waterDepth:R},{flows[index].x:R},{flows[index].y:R},{foams[index].x:R},{Mathf.Sqrt(sumSquares[i] / steps):R}"));
+                }
+                Assert.That(float.IsFinite(centerDepth) && centerDepth > 0f, Is.True,
+                    $"Section {section} must have a finite wet center sample, measured {centerDepth:R} m.");
+            }
+            File.WriteAllText(directory + "/sections.csv", report.ToString());
+        }
+        finally
+        {
+            ocean.PopTimeProvider(clock);
+            Object.Destroy(clock.gameObject);
+            _target.Release();
+            Object.Destroy(_target);
+            Time.captureFramerate = _capture;
+            Time.timeScale = _scale;
+            OceanRenderer.EnableGraphicsInBatchMode = graphics;
+        }
+        yield return new ExitPlayMode();
+    }
+
+    static Vector4[] ReadEstuaryStrip(RenderTexture target, int slice, int left, int bottom, int width, int height)
+    {
+        var request = AsyncGPUReadback.Request(target, 0, left, width, bottom, height, slice, 1, TextureFormat.RGBAFloat);
+        request.WaitForCompletion();
+        Assert.That(request.hasError, Is.False);
+        return request.GetData<Vector4>().ToArray();
+    }
+
+    [UnityTest, Timeout(240000)]
+    public IEnumerator PortEstuaryOffshoreAttenuationProfile()
+    {
+        bool graphics = OceanRenderer.EnableGraphicsInBatchMode;
+        _capture = Time.captureFramerate;
+        _scale = Time.timeScale;
+        OceanRenderer.EnableGraphicsInBatchMode = true;
+        EditorSceneManager.OpenScene("Assets/CrestPortDemos/River_Estuary.unity");
+        yield return new EnterPlayMode();
+        var ocean = OceanRenderer.Instance;
+        var camera = Camera.main;
+        var route = camera.GetComponent<EstuaryCameraRoute>();
+        var offshore = Object.FindObjectsByType<ShapeFFT>().Single(shape => shape.name == "Waves");
+        var locals = Object.FindObjectsByType<ShapeFFT>().Where(shape => shape != offshore && shape.isActiveAndEnabled).ToArray();
+        var spectrum = offshore._spectrum;
+        float shallowWeight = offshore._respectShallowWaterAttenuation;
+        float wind = offshore._windSpeed;
+        int resolution = offshore._resolution;
+        var clock = ocean.gameObject.AddComponent<TimeProviderCustom>();
+        clock._overrideTime = clock._overrideDeltaTime = clock._paused = true;
+        ocean.PushTimeProvider(clock);
+        try
+        {
+            Assert.That(spectrum.name, Is.EqualTo("River_EstuarySpectrum"));
+            Assert.That(wind, Is.EqualTo(48f));
+            Assert.That(ocean._simSettingsAnimatedWaves.MaximumAttenuationDepth, Is.EqualTo(2f));
+            Time.timeScale = 0;
+            route.enabled = false;
+            ocean.ViewCamera = camera;
+            foreach (var local in locals) local.enabled = false;
+            string directory = $"Builds/P14-EstuaryTuned/{SystemInfo.graphicsDeviceVendorID:x4}-{SystemInfo.graphicsDeviceType}";
+            Directory.CreateDirectory(directory);
+            var report = new StringBuilder("distance_m,x,z,depth_m,attenuated_rms_m,control_rms_m\n");
+            var phases = new StringBuilder("station,attenuation,phase_s,height_m\n");
+            const int stationCount = 25, phaseCount = 48;
+            Vector2 previous = default;
+            float distance = 0f, riverRatio = 0f, bayRms = 0f, bayRatio = 0f;
+            Vector2Int pixel = default;
+            const int slice = 0;
+            for (int station = 0; station < stationCount; station++)
+            {
+                route.SetProgress((float)station / (stationCount - 1));
+                Vector2 position = new Vector2(camera.transform.position.x, camera.transform.position.z);
+                yield return Settle(4);
+
+                var lod = ocean._lodTransform._renderData[slice].Current;
+                var depths = ocean._lodDataSeaDepths.DataTexture;
+                var origin = new Vector2(lod._posSnapped.x, lod._posSnapped.z) - Vector2.one * (depths.width * .5f * lod._texelWidth);
+                var right = camera.transform.right;
+                var crossSection = new Vector2(right.x, right.z);
+                // The camera flies above river bends. Sample the nearest wet bed across its route.
+                var candidates = Enumerable.Range(-24, 49)
+                    .OrderBy(offset => Mathf.Abs(offset))
+                    .Select(offset => Vector2Int.FloorToInt((position + offset * .5f * crossSection - origin) / lod._texelWidth)).ToArray();
+                int left = candidates.Min(point => point.x), bottom = candidates.Min(point => point.y);
+                int width = candidates.Max(point => point.x) - left + 1, height = candidates.Max(point => point.y) - bottom + 1;
+                Assert.That(left, Is.GreaterThanOrEqualTo(0));
+                Assert.That(bottom, Is.GreaterThanOrEqualTo(0));
+                Assert.That(left + width, Is.LessThanOrEqualTo(depths.width));
+                Assert.That(bottom + height, Is.LessThanOrEqualTo(depths.height));
+                var strip = ReadEstuaryStrip(depths, slice, left, bottom, width, height);
+                float depth = 0f;
+                foreach (var candidate in candidates)
+                {
+                    var depthData = strip[(candidate.y - bottom) * width + candidate.x - left];
+                    float candidateDepth = ocean.SeaLevel - depthData.x + depthData.y;
+                    if (!float.IsFinite(candidateDepth) || candidateDepth < .15f) continue;
+                    pixel = candidate;
+                    depth = candidateDepth;
+                    break;
+                }
+                Assert.That(depth, Is.GreaterThan(0f), $"No wet bed within 12 m of station {station}.");
+                position = origin + ((Vector2)pixel + Vector2.one * .5f) * lod._texelWidth;
+                if (station > 0) distance += Vector2.Distance(previous, position);
+                previous = position;
+
+                var meanSquares = new float[2];
+                for (int state = 0; state < meanSquares.Length; state++)
+                {
+                    offshore._respectShallowWaterAttenuation = state == 0 ? shallowWeight : 0f;
+                    for (int phase = 0; phase < phaseCount; phase++)
+                    {
+                        clock._time = 1f + phase * .25f;
+                        yield return null;
+                        Assert.That(ocean._lodTransform._renderData[slice].Current._posSnapped, Is.EqualTo(lod._posSnapped));
+                        Assert.That(ocean._lodTransform._renderData[slice].Current._texelWidth, Is.EqualTo(lod._texelWidth));
+                        float displacement = ReadEstuaryStrip(ocean._lodDataAnimWaves.DataTexture, slice, pixel.x, pixel.y, 1, 1)[0].y;
+                        Assert.That(float.IsFinite(displacement), Is.True);
+                        meanSquares[state] += displacement * displacement / phaseCount;
+                        phases.AppendLine(FormattableString.Invariant($"{station},{state == 0},{clock._time:R},{displacement:R}"));
+                    }
+                }
+
+                float filtered = Mathf.Sqrt(meanSquares[0]), control = Mathf.Sqrt(meanSquares[1]);
+                report.AppendLine(FormattableString.Invariant($"{distance:R},{position.x:R},{position.y:R},{depth:R},{filtered:R},{control:R}"));
+                if (station == 0) riverRatio = filtered / control;
+                if (station == stationCount - 1)
+                {
+                    bayRms = filtered;
+                    bayRatio = filtered / control;
+                }
+            }
+            File.WriteAllText(directory + "/longitudinal.csv", report.ToString());
+            File.WriteAllText(directory + "/phase-pairs.csv", phases.ToString());
+
+            // Check whether excitation was present in the FFT texture before the combine pass.
+            float tunedFft = OffshoreFftPeak(offshore);
+            offshore._spectrum = AssetDatabase.LoadAssetAtPath<OceanWaveSpectrum>(
+                "Assets/Crest/Crest-Examples/LakesAndRivers/Settings/LakesAndRivers_WaveSpectrum_LakeLarge.asset");
+            offshore._windSpeed = 25f;
+            offshore._respectShallowWaterAttenuation = shallowWeight;
+            clock._time = 1f;
+            yield return Settle(4);
+            float prototypeFft = OffshoreFftPeak(offshore);
+            float prototypeCombinedPeak = 0f;
+            for (int phase = 0; phase < 8; phase++)
+            {
+                clock._time = 1f + phase * .25f;
+                yield return null;
+                float value = ReadEstuaryStrip(ocean._lodDataAnimWaves.DataTexture, slice, pixel.x, pixel.y, 1, 1)[0].y;
+                Assert.That(float.IsFinite(value), Is.True);
+                prototypeCombinedPeak = Mathf.Max(prototypeCombinedPeak, Mathf.Abs(value));
+            }
+            File.WriteAllText(directory + "/offshore.txt", FormattableString.Invariant(
+                $"GPU={SystemInfo.graphicsDeviceName}; API={SystemInfo.graphicsDeviceType}; tuned_fft_peak_m={tunedFft:R}; prototype_fft_peak_m={prototypeFft:R}; prototype_combined_peak_m={prototypeCombinedPeak:R}; bay_rms_m={bayRms:R}; river_ratio={riverRatio:R}; bay_ratio={bayRatio:R}\n"));
+
+            if (SystemInfo.graphicsDeviceVendorID == 0x8086)
+            {
+                offshore._spectrum = spectrum;
+                offshore._windSpeed = wind;
+                var stages = new StringBuilder("resolution,texture,format,peak\n");
+                foreach (int size in new[] { 32, 64, 128, 256 })
+                {
+                    offshore._resolution = size;
+                    clock._time = 3f;
+                    yield return Settle(4);
+                    AppendOffshoreFftStages(stages, offshore);
+                }
+                File.WriteAllText(directory + "/fft-stages.csv", stages.ToString());
+            }
+
+            Assert.That(tunedFft, Is.GreaterThan(.04f));
+            Assert.That(bayRms, Is.GreaterThan(.04f), "Tuned offshore waves must reach the rendered displacement field.");
+            Assert.That(riverRatio, Is.LessThan(.85f));
+            Assert.That(bayRatio, Is.GreaterThan(.90f));
+        }
+        finally
+        {
+            offshore._spectrum = spectrum;
+            offshore._windSpeed = wind;
+            offshore._resolution = resolution;
+            offshore._respectShallowWaterAttenuation = shallowWeight;
+            foreach (var local in locals) local.enabled = true;
+            ocean.PopTimeProvider(clock);
+            Object.Destroy(clock.gameObject);
+            Time.timeScale = _scale;
+            OceanRenderer.EnableGraphicsInBatchMode = graphics;
+        }
+        yield return new ExitPlayMode();
+    }
+
+    static RenderTexture RenderedOffshoreFft(ShapeFFT offshore)
+    {
+        Assert.That(offshore._enableBakedCollision, Is.False);
+        using var commands = new CommandBuffer();
+        var texture = FFTCompute.GenerateDisplacements(commands, offshore._resolution, -1f, offshore.WindTurbulence,
+            offshore.WindDirRadForFFT, offshore.WindSpeed, OceanRenderer.Instance.CurrentTime, offshore._spectrum, false);
+        Assert.That(commands.sizeInBytes, Is.Zero, "The texture must come from the rendered frame's cached generator.");
+        return texture;
+    }
+
+    static float OffshoreFftPeak(ShapeFFT offshore) => EstuaryTexturePeak(RenderedOffshoreFft(offshore), true);
+
+    static float EstuaryTexturePeak(RenderTexture texture, bool heightOnly)
+    {
+        var request = AsyncGPUReadback.Request(texture, 0, TextureFormat.RGBAFloat);
+        request.WaitForCompletion();
+        Assert.That(request.hasError, Is.False);
+        float peak = 0f;
+        for (int layer = 0; layer < request.layerCount; layer++)
+        {
+            foreach (var pixel in request.GetData<Vector4>(layer))
+            {
+                if (!float.IsFinite(pixel.x) || !float.IsFinite(pixel.y)) Assert.Fail("Offshore FFT produced a non-finite sample.");
+                float value = heightOnly ? Mathf.Abs(pixel.y) : Mathf.Max(Mathf.Abs(pixel.x), Mathf.Abs(pixel.y));
+                peak = Mathf.Max(peak, value);
+            }
+        }
+        return peak;
+    }
+
+    static void AppendOffshoreFftStages(StringBuilder output, ShapeFFT offshore)
+    {
+        const BindingFlags Fields = BindingFlags.NonPublic | BindingFlags.Instance;
+        var type = typeof(FFTCompute);
+        var buffers = type.GetField("_waveBuffers", Fields);
+        var texture = RenderedOffshoreFft(offshore);
+        var generators = (Dictionary<int, FFTCompute>)type.GetField("_generators", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+        var generator = generators.Values.Single(candidate => (RenderTexture)buffers.GetValue(candidate) == texture);
+        foreach (string name in new[] { "_spectrumInit", "_spectrumHeight", "_tempFFT1", "_waveBuffers" })
+        {
+            var target = (RenderTexture)type.GetField(name, Fields).GetValue(generator);
+            float peak = EstuaryTexturePeak(target, name == "_waveBuffers");
+            output.AppendLine(FormattableString.Invariant($"{offshore._resolution},{name},{target.graphicsFormat},{peak:R}"));
+        }
+    }
+
+    [UnityTest, Timeout(90000)]
+    public IEnumerator PortEstuarySpectrumInitializationProbe()
+    {
+        _capture = Time.captureFramerate;
+        _scale = Time.timeScale;
+        bool graphics = OceanRenderer.EnableGraphicsInBatchMode;
+        OceanRenderer.EnableGraphicsInBatchMode = true;
+        EditorSceneManager.OpenScene("Assets/CrestPortDemos/River_Estuary.unity");
+        var shapes = Object.FindObjectsByType<ShapeFFT>();
+        var offshore = shapes.Single(shape => shape.name == "Waves");
+        foreach (var shape in shapes) shape.enabled = false;
+        yield return new EnterPlayMode();
+
+        var ocean = OceanRenderer.Instance;
+        Assert.That(offshore._resolution, Is.EqualTo(128));
+        Assert.That(offshore._enableBakedCollision, Is.False);
+        var generator = new FFTCompute(offshore._resolution, -1f, offshore.WindSpeed,
+            offshore.WindTurbulence, offshore.WindDirRadForFFT, offshore._spectrum);
+        const BindingFlags Members = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(FFTCompute);
+        void Invoke(string name, params object[] arguments) => type.GetMethod(name, Members).Invoke(generator, arguments);
+        T Get<T>(string name) => (T)type.GetField(name, Members).GetValue(generator);
+
+        string directory = $"Builds/P14-SpectrumInit/{SystemInfo.graphicsDeviceVendorID:x4}-{SystemInfo.graphicsDeviceType}";
+        Directory.CreateDirectory(directory);
+        var report = new StringBuilder("trial,step,input_peak,input_cpu_gpu_error,spectrum_peak,fft_peak\n");
+        try
+        {
+            using var commands = new CommandBuffer();
+            var inputField = type.GetField("_texSpectrumControls", Members);
+            Assert.That(ocean.Gravity, Is.GreaterThan(0f));
+            for (int trial = 0; trial < 4; trial++)
+            {
+                Invoke("InitializeTextures");
+                // Match the authored first-frame upload and submit in one command buffer.
+                Invoke("InitialiseSpectrumHandControls");
+                Invoke("InitializeSpectrum", commands);
+                Invoke("UpdateSpectrum", commands, 3f);
+                Invoke("DispatchFFT", commands);
+                Graphics.ExecuteCommandBuffer(commands);
+                commands.Clear();
+
+                var input = (Texture2D)inputField.GetValue(generator);
+                var spectrum = Get<RenderTexture>("_spectrumInit");
+                var waves = Get<RenderTexture>("_waveBuffers");
+                for (int step = 0; step < 3; step++)
+                {
+                    if (step == 1)
+                    {
+                        Invoke("InitializeSpectrum", commands);
+                        Graphics.ExecuteCommandBuffer(commands);
+                        commands.Clear();
+                    }
+                    if (step > 0)
+                    {
+                        Invoke("UpdateSpectrum", commands, 3f);
+                        Invoke("DispatchFFT", commands);
+                        Graphics.ExecuteCommandBuffer(commands);
+                        commands.Clear();
+                    }
+                    var read = AsyncGPUReadback.Request(input, 0, TextureFormat.RFloat);
+                    read.WaitForCompletion();
+                    Assert.That(read.hasError, Is.False);
+                    var uploaded = read.GetData<float>().ToArray();
+                    var cpu = input.GetPixelData<float>(0).ToArray();
+                    float error = uploaded.Zip(cpu, (a, b) => Mathf.Abs(a - b)).Max();
+                    float spectrumPeak = EstuaryTexturePeak(spectrum, false);
+                    float wavePeak = EstuaryTexturePeak(waves, true);
+                    report.AppendLine(FormattableString.Invariant(
+                        $"{trial},{step},{uploaded.Max():R},{error:R},{spectrumPeak:R},{wavePeak:R}"));
+                    File.WriteAllText(directory + "/initialization.csv", report.ToString());
+                    Assert.That(uploaded.Max(), Is.GreaterThan(0f));
+                    Assert.That(error, Is.LessThan(.000001f));
+                    Assert.That(spectrumPeak, Is.EqualTo(.06788716f).Within(.00001f));
+                    Assert.That(wavePeak, Is.EqualTo(.68603516f).Within(.001f));
+                }
+                generator.Release();
+                Invoke("CleanUp");
+                yield return null;
+            }
+        }
+        finally
+        {
+            generator.Release();
+            Invoke("CleanUp");
+            OceanRenderer.EnableGraphicsInBatchMode = graphics;
+        }
+        yield return new ExitPlayMode();
     }
     [UnityTest,Timeout(240000)] public IEnumerator OriginalRiverHeightAndFlowInputsChangeAndRestore()
     {

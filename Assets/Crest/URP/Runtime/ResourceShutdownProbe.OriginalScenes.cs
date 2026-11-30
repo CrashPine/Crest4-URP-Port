@@ -58,7 +58,9 @@ namespace Crest.URP.Diagnostics
         {
             _examplesFailure=null;_examplesCapture=()=>
             {
-                capture();_originalSceneReport.frame=OceanRenderer.FrameCount;_originalSceneReport.lodFrame=BuildCommandBufferBase._lastUpdateFrame;
+                capture();
+                if(_originalSceneReport==null)return;
+                _originalSceneReport.frame=OceanRenderer.FrameCount;_originalSceneReport.lodFrame=BuildCommandBufferBase._lastUpdateFrame;
                 if(Camera.main!=null)_originalSceneReport.camera=Camera.main.transform.position.ToString("R");
             };
             float end=Time.realtimeSinceStartup+20;

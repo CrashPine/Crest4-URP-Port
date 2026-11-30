@@ -20,6 +20,7 @@ TEXTURE2D_X(_CrestOceanMaskDepthTexture);
 #include "UnderwaterEffectShared.hlsl"
 
 bool _CrestIsOverlay;
+float _CrestMeniscusHalfWidthPerPixelHeight;
 
 struct Attributes
 {
@@ -138,7 +139,7 @@ real4 Frag (Varyings input) : SV_Target
 		);
 	}
 
-	float wt = ComputeMeniscusWeight(positionSS, mask, _HorizonNormal, meniscusDepth);
+	float wt = ComputeMeniscusWeight(positionSS, mask, _HorizonNormal, meniscusDepth, _CrestMeniscusHalfWidthPerPixelHeight);
 
 	// Only add alpha where we write underwater.
 	return half4(wt * sceneColour, isUnderwater);

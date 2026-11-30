@@ -28,6 +28,15 @@ camera color are required. The generated validation renderer includes this featu
 Its background texture is created per graph, without a persistent background RTHandle.
 The camera matrix records the verified stacking, MSAA and dynamic-resolution cases.
 
+For a scripted weather transition, assign three enabled global `ShapeFFT` inputs to
+`Crest.URP.StormTransition`. Set each input's spectrum and its local wind speed,
+heading and turbulence. Keep the long swell on a separate enabled input. Send weather
+commands through `TransitionTo(StormTransition.Weather)`. The component blends the
+three wind-wave weights on the ocean clock and leaves the swell input's weight alone.
+Use one controller per set of inputs. Disabling it restores the assigned inputs'
+authored weights. The settling time describes reaching within 1% of the target
+after a full step from a settled state.
+
 The Crest runtime assembly now references official Universal/Core runtime assemblies
 for planar camera render requests. The reflection matrix and clipping calculation
 are unchanged. Ocean-root active state is restored in `finally`, including exceptions.
@@ -75,6 +84,8 @@ No FishNet, Steam, weather, flooding or vessel-gameplay dependency has been adde
 Underwater rendering records graph mask and composite passes and reuses the original volume and artifact-fix algorithms. Temporal shadows import the original ping-pong arrays and sample the URP main-light atlas. Simulation matrices are restored before subsequent camera passes. Depth-cache capture uses a depth-only URP render request and restores the caller's active render target.
 
 For new scenes, use the camera's `UnderwaterRenderer` and a double-sided underwater-capable ocean material. Existing scenes can keep `UnderWaterCurtainGeom` and `UnderWaterMeniscus` parented to their camera on the ocean layer. In URP the Curtain samples the background copy and scene depth from `CrestBackgroundFeature`. Keep the Curtain and water surface in the same transparent queue and the Curtain's sorting order below the ocean's order. Meniscus draws in the later transparent queue. An enabled `UnderwaterRenderer` on that camera takes precedence over the legacy components.
+
+In URP, set **Meniscus Width Meters** on `UnderwaterRenderer` to control the full band width projected onto the camera's near plane. The default of zero uses the original pixel width. Positive values scale with camera projection and render resolution, with pixel rounding at the mask boundary. Water volumes continue to fade the band with distance.
 
 URP teardown skips legacy Camera.RemoveCommandBuffer because graph passes are registered by the renderer feature, not camera events. Built-in retains its matching add/remove path. Fixed-time Editor fixtures now cover surface crossings in both directions, a localized meniscus, geometry-only overlay and before/after-transparent scheduling. A standard transparent shader without the Crest fog API is intentionally drawn after the before-transparent composite; integrations using that mode must apply underwater fog in their transparent shader.
 

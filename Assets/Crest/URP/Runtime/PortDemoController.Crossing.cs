@@ -13,8 +13,13 @@ namespace Crest.URP
     {
         const int CrossingWidth = 640;
         const int CrossingHeight = 360;
+        const int StressCrossings = 20;
+        const float StressMeniscusWidth = .018f;
         int _crossingStart = -1;
         bool _entryPassed, _exitPassed, _submerged, _abovePassed;
+        bool _stressWaveCrossing, _stressMeniscusSeen;
+        int _stressSide, _stressTransitions, _stressDryFrames, _stressWetFrames, _stressActivationErrors;
+        StreamWriter _stressFrames;
         float _previousCameraY;
         RenderTexture _crossingTarget;
         Texture2D _crossingPixels;
@@ -48,6 +53,15 @@ namespace Crest.URP
                     if (!_crossingTarget.Create()) throw new InvalidOperationException("Crossing render target creation failed.");
                     _crossingPixels = new Texture2D(CrossingWidth, CrossingHeight, TextureFormat.RGB24, false);
                     _results.Add($"Unity={Application.unityVersion}; API={SystemInfo.graphicsDeviceType}; GPU={SystemInfo.graphicsDeviceName}");
+                    if (_stressWaveCrossing)
+                    {
+                        var width = typeof(UnderwaterRenderer).GetField("_meniscusWidthMeters", BindingFlags.Instance | BindingFlags.NonPublic);
+                        if (width == null) throw new MissingFieldException("_meniscusWidthMeters");
+                        width.SetValue(fog, StressMeniscusWidth);
+                        _stressFrames = File.CreateText(Path.Combine(_evidence, "frames.csv"));
+                        _stressFrames.WriteLine("frame,ocean_time_s,camera_y_m,relative_height_m,stable_side,renderer_active");
+                        _results.Add("Route stress: 20 crossings, 60 Hz, 18 mm projected meniscus, stable gates at -2 m and +3 m.");
+                    }
                     return;
                 }
 
@@ -57,6 +71,12 @@ namespace Crest.URP
                 _previousCameraY = cameraY;
                 if (BuildCommandBufferBase._lastUpdateFrame != OceanRenderer.FrameCount)
                     throw new InvalidOperationException("Crossing capture preceded the ocean update.");
+
+                if (_stressWaveCrossing)
+                {
+                    CheckStressCrossing(camera, ocean, fog, height, rising);
+                    return;
+                }
 
                 if (!_submerged && height < -2)
                     _submerged = CompareCrossing(camera, fog, height, "Submerged", meniscusOnly: false);
@@ -83,7 +103,57 @@ namespace Crest.URP
             }
         }
 
-        bool CompareCrossing(Camera camera, UnderwaterRenderer fog, float height, string label, bool meniscusOnly)
+        void CheckStressCrossing(Camera camera, OceanRenderer ocean, UnderwaterRenderer fog, float height, bool rising)
+        {
+            if (!float.IsFinite(height)) throw new InvalidOperationException("The camera has no valid water height.");
+            int side = height < -2f ? -1 : height > 3f ? 1 : 0;
+            bool active = fog.isActiveAndEnabled && fog.IsActive;
+            _stressFrames.WriteLine(FormattableString.Invariant(
+                $"{Time.frameCount},{ocean.CurrentTime:R},{camera.transform.position.y:R},{height:R},{side},{(active ? 1 : 0)}"));
+            if (side > 0) _stressDryFrames++;
+            if (side < 0) _stressWetFrames++;
+            if (side != 0 && active != (side < 0)) _stressActivationErrors++;
+            if (side != 0 && side == _stressSide) _stressMeniscusSeen = false;
+
+            int crossing = _stressTransitions + 1;
+            // The asynchronous height query can skip the narrow band between sampled frames.
+            // Search the active transition and let the paired render identify the visible meniscus.
+            if (side == 0 && active && _stressSide != 0 && !_stressMeniscusSeen && rising == (_stressSide < 0))
+            {
+                string name = _stressSide > 0 ? "Entry" : "Exit";
+                _stressMeniscusSeen = CompareCrossing(camera, fog, height, $"{crossing:D2}-{name}",
+                    meniscusOnly: true, save: crossing <= 2);
+            }
+
+            if (side != 0 && side != _stressSide)
+            {
+                string name = side < 0 ? "Submerged" : "Above";
+                string label = _stressSide == 0 ? $"Initial-{name}" : $"{crossing:D2}-{name}";
+                if (!CompareCrossing(camera, fog, height, label,
+                    meniscusOnly: false, save: crossing <= 2))
+                    throw new InvalidOperationException($"The {name} optical control failed at frame {Time.frameCount}.");
+                if (_stressSide != 0)
+                {
+                    if (!_stressMeniscusSeen)
+                        throw new InvalidOperationException($"Crossing {crossing} reached {name} without a positive meniscus control.");
+                    _stressTransitions++;
+                }
+                _stressSide = side;
+                _stressMeniscusSeen = false;
+            }
+
+            if (_stressTransitions == StressCrossings)
+            {
+                if (_stressActivationErrors != 0) throw new InvalidOperationException("Unexpected renderer activation in stable water states.");
+                EndWaveCrossing();
+            }
+            else if (Time.frameCount - _crossingStart >= 60 * 21 * StressCrossings)
+            {
+                throw new InvalidOperationException($"Incomplete stress route: {_stressTransitions}/{StressCrossings} crossings.");
+            }
+        }
+
+        bool CompareCrossing(Camera camera, UnderwaterRenderer fog, float height, string label, bool meniscusOnly, bool save = true)
         {
             var before = ReadCrossing(camera);
             Color32[] control;
@@ -113,13 +183,16 @@ namespace Crest.URP
                 throw new InvalidOperationException($"{label}: restoration={restoration}; error-pink={pink}");
 
             bool passed = meniscusOnly ? changed > 20 && changed < before.Length / 6 && brighter == 0
-                : label == "Above" ? changed == 0 : changed > 1000;
+                : height > 3 ? changed == 0 : changed > 1000;
             if (!passed) return false;
 
             _results.Add(FormattableString.Invariant(
                 $"{label}: frame={Time.frameCount}; oceanTime={OceanRenderer.Instance.CurrentTime:F3}; relativeHeight={height:F4}; changed={changed}; brighter={brighter}; restoration={restoration}; errorPink={pink}"));
-            SaveCrossing(label + "-on", before);
-            if (label != "Above") SaveCrossing(label + "-control", control);
+            if (save)
+            {
+                SaveCrossing(label + "-on", before);
+                if (meniscusOnly || height <= 3) SaveCrossing(label + "-control", control);
+            }
             return true;
         }
 
@@ -147,6 +220,9 @@ namespace Crest.URP
         void EndWaveCrossing()
         {
             _checkWaveCrossing = false;
+            _stressFrames?.Dispose();
+            if (_stressWaveCrossing)
+                _results.Add($"Crossings={_stressTransitions}; DryFrames={_stressDryFrames}; WetFrames={_stressWetFrames}; ActivationErrors={_stressActivationErrors}");
             if (_crossingTarget != null)
             {
                 _crossingTarget.Release();

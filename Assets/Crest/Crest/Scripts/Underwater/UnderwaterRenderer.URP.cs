@@ -44,6 +44,7 @@ namespace Crest
             public UnderwaterRenderer Owner;
             public Camera Camera;
             public TextureHandle Source, Destination, SceneDepth, Stencil;
+            public float MeniscusHalfWidthPerPixelHeight;
         }
 
         sealed class RestoreCameraTargetData
@@ -52,6 +53,11 @@ namespace Crest
         }
 
         MaterialPropertyBlock _urpEffectProperties;
+        static readonly int s_MeniscusHalfWidthPerPixelHeight = Shader.PropertyToID("_CrestMeniscusHalfWidthPerPixelHeight");
+
+        [SerializeField, Min(0f)]
+        [Tooltip("Full meniscus width in metres projected onto the camera near plane in URP. Zero uses the original pixel width.")]
+        float _meniscusWidthMeters;
 
         public void RecordUrpMask(RenderGraph graph, ContextContainer frameData)
         {
@@ -196,6 +202,10 @@ namespace Crest
             using (var builder = graph.AddUnsafePass<EffectPassData>("Crest: Underwater composite", out var data))
             {
                 data.Owner = this; data.Camera = cameraData.camera;
+                // NDC spans two units vertically. The mask taps cover one half of the band on either side.
+                float referenceDepth = data.Camera.orthographic ? 1f : data.Camera.nearClipPlane;
+                data.MeniscusHalfWidthPerPixelHeight = Mathf.Max(0f, _meniscusWidthMeters)
+                    * Mathf.Abs(cameraData.GetProjectionMatrix().m11) / (4f * referenceDepth);
                 data.Source = cameraColor; data.Destination = destination;
                 data.SceneDepth = resources.cameraDepthTexture; data.Stencil = stencil;
                 builder.UseTexture(data.Source, AccessFlags.Read);
@@ -232,6 +242,7 @@ namespace Crest
                     else cmd.SetRenderTarget(pass.Destination);
                     owner._urpEffectProperties.Clear();
                     owner._urpEffectProperties.SetTexture(ShaderIDs.s_CrestCameraColorTexture, (Texture)pass.Source);
+                    owner._urpEffectProperties.SetFloat(s_MeniscusHalfWidthPerPixelHeight, pass.MeniscusHalfWidthPerPixelHeight);
                     owner.ExecuteEffect(cmd, owner._underwaterEffectMaterial.material, owner._urpEffectProperties);
                     owner._firstRender = false;
 #if CREST_RESOURCE_PROBE

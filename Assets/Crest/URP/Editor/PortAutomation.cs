@@ -213,6 +213,12 @@ namespace Crest.URP.Editor
         public static void BuildRelease() => Build(BuildOptions.None, "Builds/Release/CrestPort.exe");
         public static void BuildLargeWavesDiagnostic() => Build(BuildOptions.Development,
             "Builds/P13-LargeWaves/CrestPort.exe", Root + "/Ocean_LargeWaves.unity");
+        public static void BuildWaterlineStressDiagnostic() => Build(BuildOptions.Development,
+            "Builds/P14-WaterlineStress/CrestPort.exe", Root + "/Ocean_LargeWaves.unity");
+        public static void BuildBoatWakeDiagnostic() => Build(BuildOptions.Development,
+            "Builds/P14-BoatWakePlayer/CrestPort.exe", Root + "/Ocean_LargeWaves.unity");
+        public static void BuildDynamicWeatherDiagnostic() => Build(BuildOptions.Development,
+            "Builds/P15-LiveWeather/CrestPort.exe", Root + "/Ocean_LargeWaves.unity");
 
         static void Build(BuildOptions options, string path, string diagnosticScene = null)
         {

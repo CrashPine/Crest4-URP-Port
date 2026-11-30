@@ -14,7 +14,13 @@ using UnityEngine.Rendering;
 [DefaultExecutionOrder(10000)]
 public class BoatProbesQueryFence : MonoBehaviour
 {
-    void LateUpdate() => AsyncGPUReadback.WaitAllRequests();
+    public System.Action FrameCompleted;
+
+    void LateUpdate()
+    {
+        AsyncGPUReadback.WaitAllRequests();
+        FrameCompleted?.Invoke();
+    }
 }
 
 public class BoatProbesTests

@@ -25,6 +25,7 @@ namespace Crest.URP.Editor
         public static void BuildDebugGui() => BuildImpl(7);
         public static void BuildDepthCacheLifecycle() => BuildImpl(8);
         public static void BuildLocalProbes() => BuildImpl(9);
+        public static void BuildVisualBaseline() => BuildImpl(10);
         static void BuildImpl(int mode)
         {
             if (Application.unityVersion != "6000.6.5f1") throw new InvalidOperationException("Wrong Unity target.");
@@ -61,6 +62,28 @@ namespace Crest.URP.Editor
                 var counterControl=new Material(Shader.Find("Universal Render Pipeline/Unlit"));
                 AssetDatabase.CreateAsset(counterControl,folder+"/DiagnosticCounterControl.mat");
                 retention.sharedMaterials=new[]{underwater,planar,counterControl};
+                if (mode == 10)
+                {
+                    var withoutRipples = new Material(AssetDatabase.LoadAssetAtPath<Material>("Assets/CrestPortDemos/Ocean_LargeWaves.mat"));
+                    withoutRipples.DisableKeyword("_APPLYNORMALMAPPING_ON");
+                    withoutRipples.SetFloat("_ApplyNormalMapping", 0f);
+                    AssetDatabase.CreateAsset(withoutRipples, folder + "/LargeWavesWithoutRipples.mat");
+                    retention.sharedMaterials = new[] { underwater, planar, counterControl, withoutRipples };
+
+                    // Runtime selection alone cannot retain STP's compute resources in a Player.
+                    var stpPipeline = UnityEngine.Object.Instantiate(
+                        AssetDatabase.LoadAssetAtPath<UniversalRenderPipelineAsset>("Assets/CrestPortDemos/Pipeline.asset"));
+                    stpPipeline.upscalingFilter = UpscalingFilterSelection.STP;
+                    stpPipeline.renderScale = .67f;
+                    AssetDatabase.CreateAsset(stpPipeline, folder + "/VisualBaselineStpPipeline.asset");
+                    var includer = GraphicsSettings.GetRenderPipelineSettings<IncludeAdditionalRPAssets>();
+                    if (includer == null || !includer.includeAssetsByLabel || string.IsNullOrEmpty(includer.labelToInclude))
+                        throw new InvalidOperationException("The diagnostic requires URP's additional pipeline asset label.");
+                    AssetDatabase.SetLabels(stpPipeline, new[] { includer.labelToInclude });
+                    var included = new List<UniversalRenderPipelineAsset>();
+                    if (!BuildTarget.StandaloneWindows64.TryGetRenderPipelineAssets(included) || !included.Contains(stpPipeline))
+                        throw new InvalidOperationException("URP's Windows build inventory is missing the diagnostic STP pipeline.");
+                }
                 if(mode==4)
                 {
                     var flat=new Material(underwater);flat.DisableKeyword("_TRANSPARENCY_ON");flat.DisableKeyword("_APPLYNORMALMAPPING_ON");flat.SetFloat("_Transparency",0);
@@ -142,7 +165,7 @@ namespace Crest.URP.Editor
                 PlayerSettings.enableFrameTimingStats=true;
                 if(mode != 0)PlayerSettings.strictShaderVariantMatching=true;
                 var build=BuildPipeline.BuildPlayer(new BuildPlayerOptions {
-                    scenes=mode is 3 or 8?new[]{path,"Assets/CrestPortDemos/Ocean_Underwater.unity"}:mode==9?localProbeScenes:mode==7?new[]{path,"Assets/CrestPortDemos/Ocean_Calm.unity"}:mode==6?new[]{path,"Assets/Crest/Crest-Examples/Examples/Scenes/Examples.unity"}:mode==5?new[]{path,"Assets/CrestPortDemos/Ocean_Reflections.unity"}:mode==4?new[]{path,"Assets/CrestPortDemos/Ocean_Calm.unity"}:mode==2?new[]{path,
+                    scenes=mode==10?new[]{path,"Assets/CrestPortDemos/Ocean_LargeWaves.unity","Assets/Crest/Crest-Examples/LakesAndRivers/Scenes/LakesAndRivers.unity"}:mode is 3 or 8?new[]{path,"Assets/CrestPortDemos/Ocean_Underwater.unity"}:mode==9?localProbeScenes:mode==7?new[]{path,"Assets/CrestPortDemos/Ocean_Calm.unity"}:mode==6?new[]{path,"Assets/Crest/Crest-Examples/Examples/Scenes/Examples.unity"}:mode==5?new[]{path,"Assets/CrestPortDemos/Ocean_Reflections.unity"}:mode==4?new[]{path,"Assets/CrestPortDemos/Ocean_Calm.unity"}:mode==2?new[]{path,
                         "Assets/Crest/Crest-Examples/Main/Scenes/main.unity",
                         "Assets/Crest/Crest-Examples/BoatDev/Scenes/boat.unity",
                         "Assets/Crest/Crest-Examples/BoatDev/Scenes/BoatWakes.unity",
@@ -151,7 +174,7 @@ namespace Crest.URP.Editor
                         "Assets/Crest/Crest-Examples/Whirlpool/Scenes/whirlpool.unity"}:
                         mode==1?new[]{path,"Assets/Crest/Crest-Examples/Examples/Scenes/Examples.unity"}:new[] {path,"Assets/CrestPortDemos/Ocean_Calm.unity","Assets/CrestPortDemos/Ocean_Interactions.unity"},
                     target=BuildTarget.StandaloneWindows64,
-                    locationPathName=composedRiver?"Builds/P13-RiverComposition/OriginalScenes.exe":mode==9?"Builds/P12-LocalProbes/LocalProbes.exe":mode==8?"Builds/P11-DepthCacheLifecycle/DepthCacheLifecycle.exe":mode==7?"Builds/P11-DebugGui/DebugGui.exe":mode==6?"Builds/P11-NavigationInput/NavigationInput.exe":mode==5?"Builds/P11-ReflectionModes/ReflectionModes.exe":mode==4?"Builds/P11-CameraStack/CameraStack.exe":mode==3?"Builds/P11-RenderModes/RenderModes.exe":mode==2?"Builds/P11-OriginalScenes/OriginalScenes.exe":mode==1?"Builds/P11-OriginalExamples/OriginalExamples.exe":"Builds/P10-ResourceProbe/ResourceProbe.exe",
+                    locationPathName=mode==10?"Builds/P14-VisualBaseline/VisualBaseline.exe":composedRiver?"Builds/P13-RiverComposition/OriginalScenes.exe":mode==9?"Builds/P12-LocalProbes/LocalProbes.exe":mode==8?"Builds/P11-DepthCacheLifecycle/DepthCacheLifecycle.exe":mode==7?"Builds/P11-DebugGui/DebugGui.exe":mode==6?"Builds/P11-NavigationInput/NavigationInput.exe":mode==5?"Builds/P11-ReflectionModes/ReflectionModes.exe":mode==4?"Builds/P11-CameraStack/CameraStack.exe":mode==3?"Builds/P11-RenderModes/RenderModes.exe":mode==2?"Builds/P11-OriginalScenes/OriginalScenes.exe":mode==1?"Builds/P11-OriginalExamples/OriginalExamples.exe":"Builds/P10-ResourceProbe/ResourceProbe.exe",
                     options=BuildOptions.Development,
                     extraScriptingDefines=new[] {"CREST_RESOURCE_PROBE"}
                 });
